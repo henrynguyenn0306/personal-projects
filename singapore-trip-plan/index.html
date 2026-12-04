@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="en" class="js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3d4a">
+<title>Singapore Trip Plan | 30 Jan - 2 Feb 2027</title>
+<style>
+:root{
+  --ink:#14232b; --muted:#5b6b74; --line:#e2e8ea; --bg:#f3f7f7; --card:#fff;
+  --teal:#0b6e6b; --teal2:#14a39a; --deep:#0b3d4a; --sand:#fff6e3; --sandline:#f0dfb4;
+  --blue-soft:#eaf2fb; --blueline:#cfe0f2;
+  --green:#00953b; --brown:#9d5b25; --blue:#005ec4; --purple:#9b26b6; --grey:#6b7280;
+  --dad:#2563eb; --mum:#db2777; --henry:#059669; --jenny:#d97706;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:var(--bg);line-height:1.55;padding-bottom:76px}
+a{color:#0b5cad}
+
+/* Hero */
+.hero{position:relative;overflow:hidden;color:#fff;background:linear-gradient(135deg,#0b3d4a 0%,#0b6e6b 55%,#1fb5a3 100%);padding:34px 20px 90px}
+.hero .inner{max-width:1040px;margin:0 auto;position:relative;z-index:2}
+.hero h1{margin:0 0 6px;font-size:clamp(28px,6vw,44px);letter-spacing:-.01em;animation:rise .8s ease backwards}
+.hero .sub{margin:2px 0;opacity:.95;animation:rise .8s .1s ease backwards}
+.hero .fam{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;animation:rise .8s .2s ease backwards}
+.hero .fam span{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);padding:4px 10px;border-radius:999px;font-size:13.5px;backdrop-filter:blur(4px)}
+.count{display:flex;gap:8px;margin-top:18px;animation:rise .8s .3s ease backwards}
+.count div{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:12px;padding:8px 10px;min-width:62px;text-align:center}
+.count b{display:block;font-size:22px;line-height:1.1}
+.count small{font-size:11px;opacity:.85;text-transform:uppercase;letter-spacing:.06em}
+.wave{position:absolute;left:0;right:0;bottom:-1px;height:70px;z-index:1}
+.wave svg{width:200%;height:100%;display:block;animation:drift 14s linear infinite}
+.skyline{position:absolute;right:0;bottom:30px;width:min(520px,70%);opacity:.22;z-index:1}
+@keyframes drift{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+
+/* Toolbar */
+.toolbar{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.toolbar .row{max-width:1040px;margin:0 auto;padding:10px 14px;display:flex;flex-direction:column;gap:8px}
+.search{position:relative}
+.search input{width:100%;font-size:16px;padding:11px 40px 11px 40px;border:1px solid var(--line);border-radius:12px;background:#f8fbfb;outline:none}
+.search input:focus{border-color:var(--teal2);box-shadow:0 0 0 3px rgba(20,163,154,.18)}
+.search .ico{position:absolute;left:13px;top:50%;transform:translateY(-50%);color:var(--muted)}
+.search .clear{position:absolute;right:8px;top:50%;transform:translateY(-50%);border:0;background:transparent;font-size:18px;color:var(--muted);padding:6px 8px;cursor:pointer;display:none}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:0 0 auto;border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 12px;font-size:13.5px;cursor:pointer;color:var(--ink);transition:all .2s}
+.chip.on{background:var(--teal);border-color:var(--teal);color:#fff}
+.result{font-size:12.5px;color:var(--muted);min-height:16px}
+
+main{max-width:1040px;margin:14px auto 0;padding:0 14px;position:relative;z-index:3}
+section{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px 18px;margin:0 0 16px;box-shadow:0 6px 20px rgba(11,61,74,.06)}
+h2.sec{margin:0 0 12px;font-size:21px;display:flex;align-items:center;gap:8px}
+h2.sec .n{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--teal);color:#fff;font-size:14px}
+h3{margin:18px 0 8px;font-size:17px}
+h4{margin:12px 0 6px;font-size:15px}
+p{margin:6px 0}
+ul,ol{margin:6px 0 6px 20px;padding:0}
+li{margin:3px 0}
+.note{color:var(--muted);font-size:13.5px}
+
+.reveal{opacity:1;transform:none}
+.js .reveal{opacity:0;transform:translateY(18px);transition:opacity .6s ease,transform .6s ease}
+.js .reveal.in{opacity:1;transform:none}
+.hide{display:none !important}
+mark{background:#ffe08a;color:inherit;border-radius:3px;padding:0 1px}
+
+/* Cards / grids */
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.card{border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:linear-gradient(180deg,#fff,#f9fcfc)}
+.card b{display:block;margin-bottom:3px;color:var(--teal)}
+
+/* Tables -> cards on mobile */
+.tscroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:14.5px;margin:8px 0}
+th,td{border-bottom:1px solid var(--line);padding:9px 10px;text-align:left;vertical-align:top}
+th{background:#f1f6f6;font-size:13px;color:#34505a}
+
+.pill{display:inline-block;padding:1px 9px;border-radius:999px;color:#fff;font-size:12.5px;font-weight:600;white-space:nowrap;margin:1px 2px 1px 0}
+.green{background:var(--green)} .brown{background:var(--brown)} .blue{background:var(--blue)} .purple{background:var(--purple)} .grey{background:var(--grey)}
+
+.who{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12.5px;font-weight:600;color:#fff;white-space:nowrap}
+.w-dad{background:var(--dad)} .w-mum{background:var(--mum)} .w-henry{background:var(--henry)} .w-jenny{background:var(--jenny)}
+.w-all{background:#475569} .w-each{background:#7c3aed} .w-kids{background:linear-gradient(90deg,var(--henry),var(--jenny))}
+
+/* Day timeline */
+.day{border:1px solid var(--line);border-radius:16px;margin:12px 0;overflow:hidden}
+.day-head{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:12px 14px;color:#fff}
+.d1 .day-head{background:linear-gradient(90deg,#0f766e,#14b8a6)}
+.d2 .day-head{background:linear-gradient(90deg,#1d4ed8,#3b82f6)}
+.d3 .day-head{background:linear-gradient(90deg,#b45309,#f59e0b)}
+.d4 .day-head{background:linear-gradient(90deg,#6d28d9,#a855f7)}
+.day-head h3{margin:0;font-size:16.5px}
+.day-head .g{font-size:12.5px;background:rgba(255,255,255,.22);padding:2px 8px;border-radius:999px;white-space:nowrap}
+.tl{list-style:none;margin:0;padding:10px 14px 12px 14px}
+.tl li{position:relative;padding:6px 0 6px 22px;margin:0;border-left:2px solid #dbe5e7;margin-left:6px}
+.tl li::before{content:"";position:absolute;left:-7px;top:13px;width:12px;height:12px;border-radius:50%;background:#fff;border:3px solid var(--teal2)}
+.tl .t{display:inline-block;min-width:96px;font-weight:700;color:var(--teal)}
+
+/* Route steps */
+.route{list-style:none;margin:6px 0;padding:0;counter-reset:r}
+.route li{position:relative;padding:8px 0 8px 34px;border-bottom:1px dashed var(--line);counter-increment:r}
+.route li:last-child{border-bottom:0}
+.route li::before{content:counter(r);position:absolute;left:0;top:9px;width:24px;height:24px;border-radius:50%;background:var(--deep);color:#fff;font-size:12.5px;display:grid;place-items:center}
+.route .leg{font-weight:700}
+
+/* Q and facts */
+details{border-radius:12px;margin:8px 0;overflow:hidden}
+details.q{background:var(--sand);border:1px solid var(--sandline)}
+details.facts{background:var(--blue-soft);border:1px solid var(--blueline)}
+summary{cursor:pointer;padding:10px 14px;font-weight:700;list-style:none;display:flex;justify-content:space-between;gap:10px;align-items:center}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font-size:20px;color:var(--muted);transition:transform .25s}
+details[open] summary::after{transform:rotate(45deg)}
+details .body{padding:0 14px 12px}
+.q summary{color:#7a4f00}
+.facts summary{color:#1d4f73}
+
+/* Checklist */
+.check{list-style:none;margin:6px 0;padding:0}
+.check li{display:flex;gap:10px;align-items:flex-start;padding:8px 6px;border-bottom:1px solid var(--line);border-radius:8px;transition:background .2s}
+.check li:last-child{border-bottom:0}
+.check input{width:20px;height:20px;margin-top:2px;accent-color:var(--teal);flex:0 0 auto}
+.check label{flex:1;cursor:pointer}
+.check li.done label{text-decoration:line-through;color:var(--muted)}
+.owner{margin-left:6px}
+
+/* Sessions */
+.sessions{display:grid;gap:12px}
+.session{border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.session .sh{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 14px;background:linear-gradient(90deg,#0b3d4a,#0b6e6b);color:#fff}
+.session .sh h3{margin:0;font-size:16px}
+.session .sb{padding:10px 14px 12px}
+.progress{height:6px;background:#e6eeee;border-radius:999px;overflow:hidden;margin:6px 0 2px}
+.progress i{display:block;height:100%;background:linear-gradient(90deg,var(--teal2),#7dd3c7);width:0;transition:width 1.2s ease}
+
+/* Bottom nav (mobile) */
+.bottom{position:fixed;left:0;right:0;bottom:0;z-index:30;background:rgba(255,255,255,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.bottom a{flex:1;text-align:center;text-decoration:none;color:var(--muted);font-size:11.5px;padding:4px 2px;border-radius:10px}
+.bottom a .e{display:block;font-size:19px;line-height:1.2}
+.bottom a:active{background:var(--bg)}
+.totop{position:fixed;right:12px;bottom:84px;z-index:31;border:0;border-radius:50%;width:42px;height:42px;background:var(--teal);color:#fff;font-size:18px;box-shadow:0 6px 16px rgba(11,61,74,.25);opacity:0;pointer-events:none;transition:opacity .3s;cursor:pointer}
+.totop.show{opacity:1;pointer-events:auto}
+
+.empty{display:none;text-align:center;color:var(--muted);padding:30px 10px}
+
+@media (max-width:640px){
+  .tscroll table.stack thead, .tscroll table.stack tr:first-child th{display:none}
+  table.stack, table.stack tbody, table.stack tr, table.stack td{display:block;width:100%}
+  table.stack tr{border:1px solid var(--line);border-radius:12px;margin:8px 0;padding:6px 4px;background:#fff}
+  table.stack td{border-bottom:0;padding:5px 10px}
+  table.stack td::before{content:attr(data-l);display:block;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  .tl .t{min-width:0;display:block}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none !important;transition:none !important}
+  .reveal{opacity:1;transform:none}
+}
+@media print{.toolbar,.bottom,.totop{display:none}body{padding:0}.reveal{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="inner">
+    <h1>Singapore Trip Plan</h1>
+    <p class="sub">Saturday 30 January to Tuesday 2 February 2027 &middot; 4 days, 3 nights &middot; Singapore only</p>
+    <div class="fam">
+      <span>Soddino / Trung (father)</span>
+      <span>Littino / Loan (mother)</span>
+      <span>Henry / Gia Huy (son, 15)</span>
+      <span>Jenny / Lan Chi (daughter, 11)</span>
+    </div>
+    <div class="count" id="count" aria-label="Countdown to departure">
+      <div><b id="cd-d">--</b><small>days</small></div>
+      <div><b id="cd-h">--</b><small>hours</small></div>
+      <div><b id="cd-m">--</b><small>min</small></div>
+      <div><b id="cd-s">--</b><small>sec</small></div>
+    </div>
+    <p class="sub" style="font-size:12.5px;margin-top:6px;opacity:.85" id="cd-label">until departure, Vietjet SGN 06:50 VN, Sat 30 Jan 2027</p>
+  </div>
+  <svg class="skyline" viewBox="0 0 520 160" aria-hidden="true">
+    <g fill="#fff">
+      <rect x="20" y="70" width="40" height="90"/><rect x="70" y="40" width="34" height="120"/><rect x="112" y="90" width="30" height="70"/>
+      <rect x="250" y="60" width="26" height="100"/><rect x="282" y="30" width="22" height="130"/><rect x="310" y="80" width="30" height="80"/>
+      <rect x="360" y="50" width="28" height="110"/><rect x="396" y="95" width="34" height="65"/>
+      <path d="M150 40 L205 30 L260 40 L260 52 L150 52 Z"/>
+      <path d="M170 52 Q165 100 150 160 L165 160 Q178 105 182 52Z"/>
+      <path d="M205 52 Q205 110 205 160 L220 160 Q216 105 218 52Z"/>
+      <path d="M240 52 Q246 105 262 160 L247 160 Q234 105 228 52Z"/>
+    </g>
+  </svg>
+  <div class="wave">
+    <svg viewBox="0 0 1440 70" preserveAspectRatio="none" aria-hidden="true">
+      <path fill="#f3f7f7" d="M0 40 C 180 70 360 10 540 35 C 720 60 900 15 1080 38 C 1260 60 1350 30 1440 40 L1440 70 L0 70 Z M1440 40 C 1620 70 1800 10 1980 35 C 2160 60 2340 15 2520 38 C 2700 60 2790 30 2880 40 L2880 70 L1440 70 Z"/>
+    </svg>
+  </div>
+</header>
+
+<div class="toolbar">
+  <div class="row">
+    <div class="search">
+      <span class="ico">&#128269;</span>
+      <input id="q" type="search" placeholder="Search: Oceanarium, brown line, passport..." autocomplete="off">
+      <button class="clear" id="clear" aria-label="Clear search">&times;</button>
+    </div>
+    <div class="chips" id="chips">
+      <button class="chip on" data-f="all">All</button>
+      <button class="chip" data-f="day1">Day 1</button>
+      <button class="chip" data-f="day2">Day 2</button>
+      <button class="chip" data-f="day3">Day 3</button>
+      <button class="chip" data-f="day4">Day 4</button>
+      <button class="chip" data-f="mrt">MRT</button>
+      <button class="chip" data-f="guides">Tour guides</button>
+      <button class="chip" data-f="tasks">Tasks</button>
+      <button class="chip" data-f="practical">Practical</button>
+      <button class="chip" data-f="packing">Packing</button>
+    </div>
+    <div class="result" id="result"></div>
+  </div>
+</div>
+
+<main>
+
+<section class="reveal" id="overview" data-cat="overview">
+  <h2 class="sec"><span class="n">1</span>Overview</h2>
+  <div class="grid">
+    <div class="card"><b>Dates</b>Sat 30 Jan 2027 to Tue 2 Feb 2027. Home well before Tet eve (Fri 5 Feb 2027).</div>
+    <div class="card"><b>Destination</b>Singapore only.</div>
+    <div class="card"><b>Flights</b>Vietjet both ways. Out 06:50 VN, back 16:15.</div>
+    <div class="card"><b>Hotels</b>Night 1: Furama RiverFront. Nights 2-3: CUBE Family @ Chinatown.</div>
+    <div class="card"><b>Theme</b>Modern city, culture and heritage, rainforest, ocean.</div>
+    <div class="card"><b>Luggage</b>Cabin bags only, light packing.</div>
+  </div>
+  <div class="tscroll">
+  <table class="stack">
+    <tr><th>Day</th><th>Theme</th><th>Main places</th><th>Tour guide</th><th>Sleep</th></tr>
+    <tr><td data-l="Day">Day 1, Sat 30 Jan</td><td data-l="Theme">Arrive, rest, lights at night</td><td data-l="Main places">Jewel Rain Vortex, Supertree Grove, Lau Pa Sat</td><td data-l="Tour guide"><span class="who w-dad">Soddino</span> <span class="who w-mum">Littino</span></td><td data-l="Sleep">Furama</td></tr>
+    <tr><td data-l="Day">Day 2, Sun 31 Jan</td><td data-l="Theme">Move hotels, rainforest</td><td data-l="Main places">Botanic Gardens Rain Forest, Chinatown</td><td data-l="Tour guide"><span class="who w-henry">Henry</span></td><td data-l="Sleep">CUBE</td></tr>
+    <tr><td data-l="Day">Day 3, Mon 1 Feb</td><td data-l="Theme">Hill and ocean</td><td data-l="Main places">Mount Faber, Singapore Oceanarium, Sensoryscape</td><td data-l="Tour guide"><span class="who w-henry">Henry</span> morning, <span class="who w-jenny">Jenny</span> afternoon</td><td data-l="Sleep">CUBE</td></tr>
+    <tr><td data-l="Day">Day 4, Tue 2 Feb</td><td data-l="Theme">Art and heritage, fly home</td><td data-l="Main places">National Gallery Singapore</td><td data-l="Tour guide"><span class="who w-jenny">Jenny</span> morning, parents for the airport</td><td data-l="Sleep">Home</td></tr>
+  </table>
+  </div>
+</section>
+
+<section class="reveal" id="flights" data-cat="overview">
+  <h2 class="sec"><span class="n">2</span>Flights and hotels</h2>
+  <p class="note">Chosen, not booked. Prices checked 4 Dec 2026.</p>
+  <h3>Flights (Vietjet)</h3>
+  <div class="tscroll">
+  <table class="stack">
+    <tr><th>Leg</th><th>Date</th><th>Time</th><th>Price for 4</th></tr>
+    <tr><td data-l="Leg">Outbound</td><td data-l="Date">Sat 30 Jan 2027</td><td data-l="Time">SGN 06:50 VN &rarr; SIN 10:15</td><td data-l="Price for 4">US$273</td></tr>
+    <tr><td data-l="Leg">Return</td><td data-l="Date">Tue 2 Feb 2027</td><td data-l="Time">SIN 16:15 &rarr; SGN 17:20 VN, nonstop</td><td data-l="Price for 4">US$514</td></tr>
+    <tr><td data-l="Leg"><b>Total</b></td><td data-l="Date"></td><td data-l="Time"></td><td data-l="Price for 4"><b>US$787</b></td></tr>
+  </table>
+  </div>
+  <h3>Hotels (Agoda prices, tax included, room only, non-refundable)</h3>
+  <div class="tscroll">
+  <table class="stack">
+    <tr><th>Hotel</th><th>Nights</th><th>Room</th><th>Price</th><th>Check-in / check-out</th></tr>
+    <tr><td data-l="Hotel">Furama RiverFront, 405 Havelock Road</td><td data-l="Nights">Sat 30 Jan (1 night)</td><td data-l="Room">Family Room, 30 m&sup2;, 2 queen beds</td><td data-l="Price">US$293.16 (~7.71M VND)</td><td data-l="Check-in / check-out">In 14:00, out before 12:00</td></tr>
+    <tr><td data-l="Hotel">CUBE Family Boutique Capsule Hotel @ Chinatown, Smith Street</td><td data-l="Nights">Sun 31 Jan, Mon 1 Feb (2 nights)</td><td data-l="Room">Deluxe Quadruple, 2 queen beds</td><td data-l="Price">US$280.68 (~7.38M VND)</td><td data-l="Check-in / check-out">In from 15:00, out before 12:00. Bags accepted earlier.</td></tr>
+    <tr><td data-l="Hotel"><b>Total</b></td><td data-l="Nights"></td><td data-l="Room"></td><td data-l="Price"><b>US$573.84 (~15.09M VND)</b></td><td data-l="Check-in / check-out"></td></tr>
+  </table>
+  </div>
+  <p class="note">Both hotels provide basic toiletries and towels. Nearest MRT: Furama is Havelock (brown line); CUBE is Chinatown (purple and blue lines), Exit A.</p>
+</section>
+
+<section class="reveal" id="itinerary" data-cat="itinerary">
+  <h2 class="sec"><span class="n">3</span>Day-by-day itinerary</h2>
+
+  <div class="day d1 item" data-day="day1">
+    <div class="day-head"><h3>Day 1, Sat 30 Jan: Arrive, rest, Supertrees at night</h3><span class="g">Guide: Soddino and Littino</span></div>
+    <ul class="tl">
+      <li><span class="t">06:50 VN</span>Vietjet departs SGN.</li>
+      <li><span class="t">10:15</span>Land at Changi. Immigration.</li>
+      <li><span class="t">10:45-13:00</span>Jewel Changi, Rain Vortex (free, 10:00-22:00). Lunch at Food Republic, Jewel Basement 2.</li>
+      <li><span class="t">About 13:00</span>Leave Jewel for Furama.</li>
+      <li><span class="t">14:00</span>Furama check-in. Rest.</li>
+      <li><span class="t">15:30-17:30</span>Pool.</li>
+      <li><span class="t">19:00</span>Gardens by the Bay, Supertree Grove.</li>
+      <li><span class="t">19:45</span>Garden Rhapsody light show (second show 20:45).</li>
+      <li><span class="t">About 21:00</span>Dinner at Lau Pa Sat.</li>
+      <li><span class="t">Night</span>Sleep at Furama.</li>
+    </ul>
+  </div>
+
+  <div class="day d2 item" data-day="day2">
+    <div class="day-head"><h3>Day 2, Sun 31 Jan: Move to CUBE, Botanic Gardens</h3><span class="g">Guide: Henry</span></div>
+    <ul class="tl">
+      <li><span class="t">08:00-10:00</span>Breakfast at Furama, pool.</li>
+      <li><span class="t">Before 12:00</span>Check out of Furama. Lunch.</li>
+      <li><span class="t">About 13:00</span>Drop bags at CUBE (about 1 km). Check-in from 15:00.</li>
+      <li><span class="t">14:00-17:00</span>Singapore Botanic Gardens, Rain Forest (07:00-19:00, free).</li>
+      <li><span class="t">Evening</span>Back to CUBE, check in. Chinatown streets. Dinner at Chinatown Complex.</li>
+      <li><span class="t">Night</span>Sleep at CUBE.</li>
+    </ul>
+  </div>
+
+  <div class="day d3 item" data-day="day3">
+    <div class="day-head"><h3>Day 3, Mon 1 Feb: Mount Faber and Sentosa</h3><span class="g">Henry AM / Jenny PM</span></div>
+    <ul class="tl">
+      <li><span class="t">08:30-10:30</span>Mount Faber, Marang Trail, about 700 m, steep. Guide: Henry.</li>
+      <li><span class="t">11:00-15:00</span>Singapore Oceanarium, Sentosa. Lunch on Sentosa. Guide: Jenny.</li>
+      <li><span class="t">15:30-18:00</span>Sensoryscape (free).</li>
+      <li><span class="t">19:30</span>ImagiNite if staying (19:30-21:15, free), or back to CUBE for dinner in Chinatown.</li>
+      <li><span class="t">Night</span>Sleep at CUBE.</li>
+    </ul>
+  </div>
+
+  <div class="day d4 item" data-day="day4">
+    <div class="day-head"><h3>Day 4, Tue 2 Feb: National Gallery, fly home</h3><span class="g">Guide: Jenny (morning)</span></div>
+    <ul class="tl">
+      <li><span class="t">10:00-11:30</span>National Gallery Singapore (opens 10:00), near CUBE.</li>
+      <li><span class="t">11:30</span>Back to CUBE, shower, check out before 12:00.</li>
+      <li><span class="t">12:00-12:45</span>Lunch near Chinatown. Collect bags.</li>
+      <li><span class="t">12:45</span>Leave for Changi (Grab or taxi recommended).</li>
+      <li><span class="t">About 14:45</span>At Changi, about 90 minutes before departure.</li>
+      <li><span class="t">16:15</span>Vietjet departs SIN.</li>
+      <li><span class="t">17:20 VN</span>Arrive SGN.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="reveal" id="mrt" data-cat="mrt">
+  <h2 class="sec"><span class="n">4</span>MRT routes</h2>
+  <p>
+    <span class="pill green">Green: East-West Line</span>
+    <span class="pill brown">Brown: Thomson-East Coast Line</span>
+    <span class="pill blue">Blue: Downtown Line</span>
+    <span class="pill purple">Purple: North East Line</span>
+    <span class="pill grey">Sentosa Express: monorail</span>
+  </p>
+  <ul>
+    <li><b>Furama</b>: Havelock (TE16), brown line. LTA lists Furama under Exit 1; some guides say Exit 5, so follow the station signs. 2-5 min walk.</li>
+    <li><b>CUBE</b>: Chinatown (NE4/DT19), purple and blue lines, Exit A (Pagoda Street), about 5 min walk.</li>
+  </ul>
+
+  <div class="item" data-day="day1">
+  <h3>Day 1</h3>
+  <ol class="route">
+    <li><span class="leg">Jewel to Furama.</span> Board Changi Airport (CG2), via the link bridge from Jewel / T2-T3 Level 2. <span class="pill green">Green</span> airport branch, 2 stops to Tanah Merah. Change to <span class="pill green">Green</span> toward Tuas Link, to Outram Park. Change to <span class="pill brown">Brown</span> toward Woodlands North, 1 stop to Havelock (TE16). Exit 1. Grab is easier if tired.</li>
+    <li><span class="leg">Furama to Supertree Grove.</span> Havelock (TE16), <span class="pill brown">Brown</span> toward Gardens by the Bay / Bayshore, 5 stops direct to Gardens by the Bay (TE22). Exit 1, signposted walk about 8 min.</li>
+    <li><span class="leg">Supertree Grove to Lau Pa Sat.</span> Gardens by the Bay (TE22), <span class="pill brown">Brown</span> toward Woodlands North, 3 stops to Shenton Way (TE19). Exit 3, walk about 6 min.</li>
+    <li><span class="leg">Lau Pa Sat to Furama.</span> Shenton Way (TE19), <span class="pill brown">Brown</span> toward Woodlands North, 3 stops to Havelock (TE16). Exit 1.</li>
+  </ol>
+  </div>
+
+  <div class="item" data-day="day2">
+  <h3>Day 2</h3>
+  <ol class="route">
+    <li><span class="leg">Furama to CUBE with bags.</span> Walk 12-15 min or short Grab. MRT not worth it with luggage.</li>
+    <li><span class="leg">CUBE to Botanic Gardens.</span> Chinatown (DT19), <span class="pill blue">Blue</span> toward Bukit Panjang, direct, about 16-17 min to Botanic Gardens (DT9). Exit A to Bukit Timah Gate, signs to Rain Forest, about 15 min walk.</li>
+    <li><span class="leg">Botanic Gardens to CUBE.</span> Botanic Gardens (DT9), <span class="pill blue">Blue</span> toward Expo, direct to Chinatown (DT19). Exit A.</li>
+    <li><span class="leg">Evening Chinatown.</span> On foot.</li>
+  </ol>
+  </div>
+
+  <div class="item" data-day="day3">
+  <h3>Day 3</h3>
+  <ol class="route">
+    <li><span class="leg">CUBE to Mount Faber.</span> Chinatown (NE4), <span class="pill purple">Purple</span> toward HarbourFront, 2 stops to HarbourFront (NE1). Exit D, Marang Road. Marang Trail starts just outside.</li>
+    <li><span class="leg">HarbourFront to Oceanarium.</span> Exit E into VivoCity, Level 3, <span class="pill grey">Sentosa Express</span> to Resorts World Station. S$4 per person, return free.</li>
+    <li><span class="leg">Oceanarium to Sensoryscape.</span> On foot. Sensoryscape starts on the Resorts World side.</li>
+    <li><span class="leg">Sentosa to CUBE.</span> Sentosa Express to VivoCity, then HarbourFront <span class="pill purple">Purple</span> toward Punggol Coast, 2 stops to Chinatown (NE4). Exit A.</li>
+  </ol>
+  </div>
+
+  <div class="item" data-day="day4">
+  <h3>Day 4</h3>
+  <ol class="route">
+    <li><span class="leg">CUBE to National Gallery.</span> Walk about 15 min: north along Smith Street, cross New Bridge Road, toward the Civic District.</li>
+    <li><span class="leg">CUBE to Changi.</span> Grab or taxi recommended, about 30 min. MRT option: Chinatown <span class="pill blue">Blue</span> toward Expo, change at Expo to <span class="pill green">Green</span> airport branch to Changi Airport (CG2); 75-90 min door to door.</li>
+  </ol>
+  </div>
+</section>
+
+<section class="reveal" id="guides" data-cat="guides">
+  <h2 class="sec"><span class="n">5</span>Family tour guides</h2>
+  <p>Each guide learns the route in advance and leads the family. Each guide gets <b>questions to research before the trip</b>, then introduces the place in their own words. A summary of what we found sits under each question list so parents can check the answers.</p>
+  <div class="tscroll">
+  <table class="stack">
+    <tr><th>Stage</th><th>Guide</th><th>Places</th></tr>
+    <tr><td data-l="Stage">Day 1, whole day</td><td data-l="Guide"><span class="who w-dad">Soddino</span> <span class="who w-mum">Littino</span></td><td data-l="Places">Jewel, Food Republic, Furama, Supertree Grove, Lau Pa Sat</td></tr>
+    <tr><td data-l="Stage">Day 2, whole day</td><td data-l="Guide"><span class="who w-henry">Henry</span></td><td data-l="Places">Hotel move, Botanic Gardens Rain Forest, Chinatown Complex</td></tr>
+    <tr><td data-l="Stage">Day 3, morning to about 11:00</td><td data-l="Guide"><span class="who w-henry">Henry</span></td><td data-l="Places">Mount Faber, Marang Trail</td></tr>
+    <tr><td data-l="Stage">Day 3, from about 11:00</td><td data-l="Guide"><span class="who w-jenny">Jenny</span></td><td data-l="Places">Singapore Oceanarium, Sensoryscape, ImagiNite</td></tr>
+    <tr><td data-l="Stage">Day 4, morning</td><td data-l="Guide"><span class="who w-jenny">Jenny</span></td><td data-l="Places">National Gallery Singapore</td></tr>
+    <tr><td data-l="Stage">Day 4, from 12:45</td><td data-l="Guide"><span class="who w-all">Parents</span></td><td data-l="Places">Trip to Changi</td></tr>
+  </table>
+  </div>
+  <p><b>Handover on Day 3:</b> at the bottom of Mount Faber, when the family walks back to HarbourFront for the Sentosa Express.</p>
+  <h3>What every guide does</h3>
+  <ul>
+    <li>Before the trip: learn the route (line colour, boarding station, alighting station, exit) and answer the research questions.</li>
+    <li>Before leaving: tell the family where you go, which line and direction, how many stops, which exit.</li>
+    <li>At each sight: introduce it in your own words, then ask the family one question.</li>
+    <li>Keep the clock. Parents handle payment at the gates, tickets and money.</li>
+  </ul>
+
+  <div class="item" data-day="day1">
+  <h3>Soddino and Littino: Day 1</h3>
+  <details class="q"><summary>Questions to look into: Jewel Rain Vortex</summary><div class="body"><ol>
+    <li>How tall is the Rain Vortex, and what record does it hold?</li>
+    <li>Where does the water come from, and how many floors does it fall through?</li>
+    <li>What is the Forest Valley around it, and how many trees and plants are there?</li>
+  </ol></div></details>
+  <details class="q"><summary>Questions to look into: Supertree Grove</summary><div class="body"><ol>
+    <li>How many Supertrees are in the Grove, and how tall is the tallest?</li>
+    <li>What natural trees inspired the Supertrees, and what grows on them?</li>
+    <li>What time is Garden Rhapsody, and is it free?</li>
+  </ol></div></details>
+  <details class="q"><summary>Questions to look into: Lau Pa Sat</summary><div class="body"><ol>
+    <li>What does the name "Lau Pa Sat" mean?</li>
+    <li>When was the cast-iron market built, and where did the iron come from?</li>
+    <li>What happened to the building when the MRT was built underneath it?</li>
+    <li>What is Satay Street, and when does it open on Saturday?</li>
+  </ol></div></details>
+  <details class="facts"><summary>Summary of what we found: Day 1</summary><div class="body"><ul>
+    <li>Jewel Rain Vortex: 40 m high, described as the world's tallest indoor waterfall. Water falls from an opening in the roof through seven storeys to Basement 2. Open 10:00-22:00, free. Forest Valley: more than 2,000 trees and palms, over 100,000 shrubs. <a href="https://www.jewelchangiairport.com/en/attractions/rain-vortex.html">Jewel</a></li>
+    <li>Supertree Grove: 12 of the Gardens' 18 Supertrees, up to 50 m (about a 16-storey building). Inspired by rainforest trees, with vertical gardens of orchids, ferns and bromeliads. Free. Garden Rhapsody daily 19:45 and 20:45, free. <a href="https://www.gardensbythebay.com.sg/en/things-to-do/attractions/supertree-grove.html">Gardens by the Bay</a></li>
+    <li>Lau Pa Sat: former Telok Ayer Market, a national monument. Cast-iron octagonal market completed in 1894, parts prefabricated in Glasgow. Taken apart piece by piece in the 1980s for MRT tunnels and reassembled. Satay Street on Boon Tat Street: weekends from 15:00. <a href="https://www.laupasat.sg/heritage/">Lau Pa Sat heritage</a></li>
+  </ul></div></details>
+  </div>
+
+  <div class="item" data-day="day2 day3">
+  <h3>Henry: Day 2 and Day 3 morning</h3>
+  <details class="q"><summary>Questions to look into: Botanic Gardens Rain Forest</summary><div class="body"><ol>
+    <li>What is a primary rainforest, and how is it different from a planted park?</li>
+    <li>How big is the Rain Forest, and when was the Botanic Gardens founded?</li>
+    <li>Why is the Botanic Gardens a UNESCO World Heritage Site?</li>
+    <li>How many plant species live in the Rain Forest, and how many of them are rare?</li>
+    <li>Route: which MRT line, which exit, and how do you walk to the Rain Forest?</li>
+  </ol></div></details>
+  <details class="q"><summary>Questions to look into: Chinatown and Chinatown Complex</summary><div class="body"><ol>
+    <li>Why was Chinatown Complex built, and in what year?</li>
+    <li>How many food stalls are there, and on which floor?</li>
+    <li>What does "chope" mean, and what must you do after eating?</li>
+  </ol></div></details>
+  <details class="q"><summary>Questions to look into: Mount Faber</summary><div class="body"><ol>
+    <li>How long is the Marang Trail, and how long does the climb take?</li>
+    <li>What can you see from Faber Point at the top?</li>
+    <li>Route: which exit at HarbourFront leads to the trail?</li>
+  </ol></div></details>
+  <details class="facts"><summary>Summary of what we found: Henry's sights</summary><div class="body"><ul>
+    <li>Rain Forest: 6.2 hectares, a remnant of the primary lowland rainforest that once covered the island, part of the original Gardens founded in 1859. Over 300 plant species, nearly 80% rare or endangered in Singapore. Singapore's first and only UNESCO World Heritage Site (2015). Open 07:00-19:00, free. <a href="https://sbg.nparks.gov.sg/attractions/nature-areas/">NParks</a>, <a href="https://whc.unesco.org/en/list/1483/">UNESCO</a></li>
+    <li>Chinatown Complex Food Centre: Singapore's largest hawker centre, 226 cooked-food stalls on the second floor. Opened in 1983 to rehouse Chinatown street hawkers. <a href="https://www.nlb.gov.sg/main/article-detail?cmsuuid=ed1f5021-0acb-47b1-b1f7-b6350d29c155">NLB</a></li>
+    <li>Marang Trail: 700 m footpath and staircase, about 15 minutes, steep. Faber Point looks over the southern coast and the Southern Islands. HarbourFront Exit D. <a href="https://www.nparks.gov.sg/visit/parks/park-detail/mount-faber-park/">NParks Mount Faber</a></li>
+  </ul></div></details>
+  </div>
+
+  <div class="item" data-day="day3 day4">
+  <h3>Jenny: Day 3 afternoon and Day 4 morning</h3>
+  <details class="q"><summary>Questions to look into: Singapore Oceanarium</summary><div class="body"><ol>
+    <li>What are the zones of the Oceanarium, in the order you walk through them?</li>
+    <li>Which animals live in the shallow, sunny seas, and which live in the dark deep sea?</li>
+    <li>Why do some deep-sea animals live off fallen whales?</li>
+    <li>What can a family do to help the ocean?</li>
+  </ol></div></details>
+  <details class="q"><summary>Questions to look into: Sensoryscape</summary><div class="body"><ol>
+    <li>How long is Sensoryscape, and what are its six gardens called?</li>
+    <li>Which sense does each garden use?</li>
+    <li>What is ImagiNite, and what time does it start?</li>
+  </ol></div></details>
+  <details class="q"><summary>Questions to look into: National Gallery Singapore</summary><div class="body"><ol>
+    <li>What were the two buildings before they became the National Gallery?</li>
+    <li>What important events happened at City Hall?</li>
+    <li>What kind of art is shown inside?</li>
+  </ol></div></details>
+  <details class="facts"><summary>Summary of what we found: Jenny's sights</summary><div class="body"><ul>
+    <li>Oceanarium zones: In the Beginning (first fishes), At the Surface (Singapore's coasts), Sunlight (shallow seas, sharks, manta rays, big Open Ocean window), Into the Deep (seafloor, shipwrecks), The Abyss (dark deep sea, animals living off fallen whale carcasses), A New Horizon (how small actions help the ocean). Generally 10:00-20:00, about 3.5 hours. <a href="https://www.singaporeoceanarium.com/en/animals-habitats.html">Oceanarium</a></li>
+    <li>Sensoryscape: free 350 m garden trail, six sensory gardens: Lookout Loop, Tactile Trellis, Scented Sphere, Symphony Streams, Palate Playground, Glow Garden. ImagiNite night show, free, daily 19:30-21:15. <a href="https://sensoryscape.sentosa.com.sg/en/about-sensoryscape.html">Sensoryscape</a></li>
+    <li>National Gallery: two national monuments joined together, the former Supreme Court (dome, round central hall) and City Hall (completed 1929, 18 tall columns facing the Padang). City Hall saw the Japanese surrender and the swearing-in of Singapore's first cabinet. Southeast Asian modern art. Open 10:00-19:00. <a href="https://www.nationalgallery.sg/sg/en/architecture-and-history.html">National Gallery</a></li>
+  </ul></div></details>
+  </div>
+</section>
+
+<section class="reveal" id="tasks" data-cat="tasks">
+  <h2 class="sec"><span class="n">6</span>Task list: before, during, after</h2>
+  <p class="note">Tick items as they are done. Ticks are saved on this phone only.</p>
+  <p>
+    <span class="who w-dad">Soddino / Trung</span>
+    <span class="who w-mum">Littino / Loan</span>
+    <span class="who w-henry">Henry</span>
+    <span class="who w-jenny">Jenny</span>
+    <span class="who w-each">Each person</span>
+  </p>
+
+  <h3>A. Before the trip</h3>
+  <h4>Bookings and money</h4>
+  <ul class="check" data-group="before-book">
+    <li><input type="checkbox" id="b1"><label for="b1"><b>As early as possible, this weekend (Sat 5 - Sun 6 Dec 2026):</b> book Vietjet SGN 06:50 VN to SIN, Sat 30 Jan 2027, and return SIN 16:15, Tue 2 Feb 2027. Singapore entry needs a confirmed return ticket.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="b2"><label for="b2"><b>As early as possible, this weekend:</b> book Furama RiverFront (night of 30 Jan) and CUBE Family (31 Jan - 2 Feb). Check Booking.com first.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="b3"><label for="b3">Save booking confirmations (flights and both hotels) on the phone, offline.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="b4"><label for="b4">Turn on overseas use for the bank cards; tell the bank the travel dates. Prepare two or more cards.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="b5"><label for="b5">Get about S$150-250 cash for hawker stalls. Do not bring VND to exchange.<span class="owner who w-dad">Soddino</span></label></li>
+  </ul>
+
+  <h4>Food, SIM, MRT</h4>
+  <ul class="check" data-group="before-food">
+    <li><input type="checkbox" id="f1"><label for="f1">Find places to eat for each day (Food Republic at Jewel is chosen for Day 1 lunch; Lau Pa Sat Day 1 dinner; Chinatown Complex Day 2 dinner; lunch spots on Day 2, 3 and 4).<span class="owner who w-mum">Littino</span></label></li>
+    <li><input type="checkbox" id="f2"><label for="f2">Buy SIM / eSIM. Plan: Singtel hi! Tourist eSIM, S$10 for 7 days, buy 29 or 30 Jan.<span class="owner who w-mum">Littino</span></label></li>
+    <li><input type="checkbox" id="f3"><label for="f3">Prepare MRT payment: contactless card or phone wallet, one per person. Spare card for a child without one.<span class="owner who w-mum">Littino</span></label></li>
+    <li><input type="checkbox" id="f4"><label for="f4">Get an MRT map (paper or saved image) and mark the stations of our route by line colour.<span class="owner who w-mum">Littino</span></label></li>
+  </ul>
+
+  <h4>Entry documents</h4>
+  <ul class="check" data-group="before-docs">
+    <li><input type="checkbox" id="d1"><label for="d1">Check 4 passports, each valid to at least August 2027.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="d2"><label for="d2">Submit SG Arrival Card for all 4 from Thu 28 Jan 2027 (free, official ICA site). Save the emails offline.<span class="owner who w-dad">Soddino</span></label></li>
+  </ul>
+
+  <h4>Personal items</h4>
+  <ul class="check" data-group="before-pack">
+    <li><input type="checkbox" id="p1"><label for="p1">Pack own cabin bag and small bag using the packing list (section 9).<span class="owner who w-each">Each person</span></label></li>
+    <li><input type="checkbox" id="p2"><label for="p2">Review everyone's packing with the checklist.<span class="owner who w-mum">Littino</span></label></li>
+    <li><input type="checkbox" id="p3"><label for="p3">Shared items: Type G adapter, umbrellas, sunscreen, empty water bottle, ziplock for liquids.<span class="owner who w-dad">Soddino</span> <span class="owner who w-mum">Littino</span></label></li>
+  </ul>
+
+  <h4>Learning the trip</h4>
+  <ul class="check" data-group="before-learn">
+    <li><input type="checkbox" id="l1"><label for="l1">Read the itinerary and MRT routes on this page.<span class="owner who w-all">Whole family</span></label></li>
+    <li><input type="checkbox" id="l2"><label for="l2">Prepare Day 1 route and research answers.<span class="owner who w-dad">Soddino</span> <span class="owner who w-mum">Littino</span></label></li>
+    <li><input type="checkbox" id="l3"><label for="l3">Prepare Day 2 and Day 3 morning route and research answers.<span class="owner who w-henry">Henry</span></label></li>
+    <li><input type="checkbox" id="l4"><label for="l4">Prepare Day 3 afternoon and Day 4 morning route and research answers.<span class="owner who w-jenny">Jenny</span></label></li>
+    <li><input type="checkbox" id="l5"><label for="l5">Join the 4 family sessions from 4 Jan 2027 (section 7).<span class="owner who w-all">Whole family</span></label></li>
+  </ul>
+
+  <h3>B. During the trip</h3>
+  <ul class="check" data-group="during">
+    <li><input type="checkbox" id="t1"><label for="t1">Day 1: lead Jewel, Supertree Grove, Lau Pa Sat.<span class="owner who w-dad">Soddino</span> <span class="owner who w-mum">Littino</span></label></li>
+    <li><input type="checkbox" id="t2"><label for="t2">Day 1, 14:00: check in at Furama.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="t3"><label for="t3">Day 2: lead Botanic Gardens and Chinatown.<span class="owner who w-henry">Henry</span></label></li>
+    <li><input type="checkbox" id="t4"><label for="t4">Day 2, before 12:00: check out of Furama using the checkout checklist.<span class="owner who w-mum">Littino</span> checks</label></li>
+    <li><input type="checkbox" id="t5"><label for="t5">Day 2, about 13:00: drop bags at CUBE.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="t6"><label for="t6">Day 2 evening: check in at CUBE.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="t7"><label for="t7">Day 3 morning: lead Mount Faber, then hand over to Jenny at HarbourFront.<span class="owner who w-henry">Henry</span></label></li>
+    <li><input type="checkbox" id="t8"><label for="t8">Day 3 afternoon: lead Oceanarium and Sensoryscape.<span class="owner who w-jenny">Jenny</span></label></li>
+    <li><input type="checkbox" id="t9"><label for="t9">Day 4 morning: lead National Gallery.<span class="owner who w-jenny">Jenny</span></label></li>
+    <li><input type="checkbox" id="t10"><label for="t10">Day 4, before 12:00: check out of CUBE using the checkout checklist.<span class="owner who w-mum">Littino</span> checks</label></li>
+    <li><input type="checkbox" id="t11"><label for="t11">Day 4, 12:45: book Grab or taxi to Changi.<span class="owner who w-dad">Soddino</span></label></li>
+  </ul>
+
+  <h3>C. Hotel checkout checklist</h3>
+  <p class="note">Use at Furama (Day 2, before 12:00) and at CUBE (Day 4, before 12:00).</p>
+  <ul class="check" data-group="checkout">
+    <li><input type="checkbox" id="c1"><label for="c1">Look under beds, pillows and in wardrobes and drawers.<span class="owner who w-each">Each person</span></label></li>
+    <li><input type="checkbox" id="c2"><label for="c2">Check the bathroom: toothbrushes, toiletries, hair ties.<span class="owner who w-mum">Littino</span></label></li>
+    <li><input type="checkbox" id="c3"><label for="c3">Check chargers and cables at every socket.<span class="owner who w-henry">Henry</span></label></li>
+    <li><input type="checkbox" id="c4"><label for="c4">Check passports, cards and cash are in the small bag.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="c5"><label for="c5">Count bags: 4 cabin bags + 4 small bags.<span class="owner who w-mum">Littino</span></label></li>
+    <li><input type="checkbox" id="c6"><label for="c6">Return room keys or cards at reception; check the bill for extras.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="c7"><label for="c7">Day 2 only: make sure bags are dropped at CUBE before leaving.<span class="owner who w-dad">Soddino</span></label></li>
+  </ul>
+
+  <h3>D. After the trip</h3>
+  <ul class="check" data-group="after">
+    <li><input type="checkbox" id="a1"><label for="a1">Spend or keep leftover SGD; coins usually cannot be changed back.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="a2"><label for="a2">Check card statements for flight, hotel and foreign-card fees.<span class="owner who w-dad">Soddino</span></label></li>
+    <li><input type="checkbox" id="a3"><label for="a3">Unpack and do laundry.<span class="owner who w-each">Each person</span></label></li>
+    <li><input type="checkbox" id="a4"><label for="a4">Collect family photos and each guide's notes.<span class="owner who w-mum">Littino</span></label></li>
+    <li><input type="checkbox" id="a5"><label for="a5">Short family review: what went well, what to change next time.<span class="owner who w-all">Whole family</span></label></li>
+  </ul>
+</section>
+
+<section class="reveal" id="sessions" data-cat="tasks">
+  <h2 class="sec"><span class="n">7</span>Preparation schedule and family sessions</h2>
+  <p>The kids focus on exams from 21 to 24 Dec 2026, so family preparation starts on Mon 4 Jan 2027. Bookings cannot wait: Soddino books flights and hotels as early as possible, ideally this weekend (5-6 Dec 2026).</p>
+
+  <div class="tscroll">
+  <table class="stack">
+    <tr><th>When</th><th>What</th><th>Who</th></tr>
+    <tr><td data-l="When">Sat 5 - Sun 6 Dec 2026</td><td data-l="What">Book flights and both hotels. Save confirmations.</td><td data-l="Who"><span class="who w-dad">Soddino</span></td></tr>
+    <tr><td data-l="When">21 - 24 Dec 2026</td><td data-l="What">Kids' exams. No family trip sessions.</td><td data-l="Who"><span class="who w-kids">Henry, Jenny</span></td></tr>
+    <tr><td data-l="When">Mon 4 Jan 2027</td><td data-l="What">Preparation starts. Session 1.</td><td data-l="Who"><span class="who w-all">Whole family</span></td></tr>
+    <tr><td data-l="When">Sun 10 Jan 2027</td><td data-l="What">Session 2.</td><td data-l="Who"><span class="who w-all">Whole family</span></td></tr>
+    <tr><td data-l="When">Sun 17 Jan 2027</td><td data-l="What">Session 3.</td><td data-l="Who"><span class="who w-all">Whole family</span></td></tr>
+    <tr><td data-l="When">Sun 24 Jan 2027</td><td data-l="What">Session 4, final check.</td><td data-l="Who"><span class="who w-all">Whole family</span></td></tr>
+    <tr><td data-l="When">Thu 28 - Fri 29 Jan 2027</td><td data-l="What">SG Arrival Card. Buy eSIM.</td><td data-l="Who"><span class="who w-dad">Soddino</span> <span class="who w-mum">Littino</span></td></tr>
+    <tr><td data-l="When">Sat 30 Jan 2027</td><td data-l="What">Departure.</td><td data-l="Who"><span class="who w-all">Whole family</span></td></tr>
+  </table>
+  </div>
+
+  <h3>The 4 family sessions</h3>
+  <p class="note">Suggested time: evening, about 45-60 minutes. Use this page on the phone or TV.</p>
+  <div class="sessions">
+    <div class="session">
+      <div class="sh"><h3>Session 1 &middot; Mon 4 Jan 2027 &middot; Kick-off</h3></div>
+      <div class="sb">
+        <p><b>Presenter:</b> <span class="who w-dad">Soddino</span></p>
+        <ul>
+          <li>The confirmed plan: dates, flights, the two hotels, the 4-day itinerary.</li>
+          <li>Booking status: flights and hotels booked or not.</li>
+          <li>Who does what: task list in section 6.</li>
+          <li>Tour guide roles: parents Day 1, Henry Day 2 and Day 3 morning, Jenny Day 3 afternoon and Day 4 morning.</li>
+          <li>Homework: everyone reads the itinerary; Littino starts the food list and MRT map; kids start their research questions.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="session">
+      <div class="sh"><h3>Session 2 &middot; Sun 10 Jan 2027 &middot; Money, SIM, MRT, food</h3></div>
+      <div class="sb">
+        <p><b>Presenters:</b> <span class="who w-dad">Soddino</span> and <span class="who w-mum">Littino</span></p>
+        <ul>
+          <li>Soddino: payment plan, cards for overseas use, SGD cash, passports.</li>
+          <li>Littino: SIM / eSIM choice, how to pay for the MRT, the MRT map with our stations marked by line colour.</li>
+          <li>Littino: food ideas for each day.</li>
+          <li>Everyone: entry steps (SG Arrival Card), basic etiquette on the MRT and at hawker centres.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="session">
+      <div class="sh"><h3>Session 3 &middot; Sun 17 Jan 2027 &middot; Itinerary and MRT routes by the guides</h3></div>
+      <div class="sb">
+        <p><b>Presenters:</b> <span class="who w-dad">Soddino</span> <span class="who w-mum">Littino</span> (Day 1), <span class="who w-henry">Henry</span> (Day 2, Day 3 morning), <span class="who w-jenny">Jenny</span> (Day 3 afternoon, Day 4 morning)</p>
+        <ul>
+          <li>Each guide walks through their day on the MRT map: boarding station, line colour, direction, number of stops, exit, walk.</li>
+          <li>Each guide shares first answers to their research questions about the sights.</li>
+          <li>Family asks questions and notes anything unclear.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="session">
+      <div class="sh"><h3>Session 4 &middot; Sun 24 Jan 2027 &middot; Final check and rehearsal</h3></div>
+      <div class="sb">
+        <p><b>Presenters:</b> <span class="who w-each">Each person</span>, checklist review by <span class="who w-mum">Littino</span></p>
+        <ul>
+          <li>Each person shows what they packed against the packing list.</li>
+          <li>Littino reviews all packing with the checklist, and explains the hotel checkout checklist.</li>
+          <li>Henry and Jenny give a short rehearsal of their guide talk.</li>
+          <li>Soddino confirms bookings, documents, cards and cash. Reminder: SG Arrival Card from 28 Jan.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="reveal" id="costs" data-cat="overview">
+  <h2 class="sec"><span class="n">8</span>Costs</h2>
+  <p class="note">Checked 4 Dec 2026. Not booked. Excludes food and city transport.</p>
+  <div class="tscroll">
+  <table class="stack">
+    <tr><th>Item</th><th>Detail</th><th>Amount</th></tr>
+    <tr><td data-l="Item">Flights</td><td data-l="Detail">Vietjet both ways, 4 people</td><td data-l="Amount">US$787</td></tr>
+    <tr><td data-l="Item">Hotels</td><td data-l="Detail">Furama 1 night + CUBE 2 nights</td><td data-l="Amount">US$573.84 (~15.09M VND)</td></tr>
+    <tr><td data-l="Item">Singapore Oceanarium</td><td data-l="Detail">3 &times; S$55 + 1 &times; S$43 (Jenny)</td><td data-l="Amount">S$208 (~4.13M VND)</td></tr>
+    <tr><td data-l="Item">National Gallery Singapore</td><td data-l="Detail">3 &times; S$20 + 1 &times; S$15 (Jenny)</td><td data-l="Amount">S$75 (~1.49M VND)</td></tr>
+    <tr><td data-l="Item">Sentosa Express</td><td data-l="Detail">S$4 per person, return free</td><td data-l="Amount">S$16</td></tr>
+    <tr><td data-l="Item">Free</td><td data-l="Detail">Jewel Rain Vortex, Supertree Grove, Garden Rhapsody, Botanic Gardens Rain Forest, Sensoryscape, ImagiNite</td><td data-l="Amount">S$0</td></tr>
+  </table>
+  </div>
+</section>
+
+<section class="reveal" id="practical" data-cat="practical">
+  <h2 class="sec"><span class="n">9</span>Practical notes</h2>
+  <h3>Entry</h3>
+  <ul>
+    <li>No visa needed for Vietnamese passports on a short visit. Each person needs their own passport, valid to at least August 2027.</li>
+    <li>SG Arrival Card: free, required, submit from Thu 28 Jan 2027 at <a href="https://eservices.ica.gov.sg/sgarrivalcard">ICA SG Arrival Card</a>.</li>
+    <li>Return ticket must be booked before arrival.</li>
+  </ul>
+  <h3>SIM</h3>
+  <ul><li>Singtel hi! Tourist eSIM, S$10 for 7 days. Buy on 29 or 30 Jan because validity starts at purchase.</li></ul>
+  <h3>MRT payment</h3>
+  <ul>
+    <li>Tap a contactless Visa/Mastercard or phone wallet, one card or device per person. Skip the Tourist Pass.</li>
+    <li>Foreign-issued cards: S$0.60 admin fee per day of use. Fares rise from 26 Dec 2026.</li>
+  </ul>
+  <h3>Money</h3>
+  <ul>
+    <li>Card first. About S$150-250 cash for hawker stalls. Do not bring VND to exchange.</li>
+    <li>If a card terminal offers to charge in VND, choose SGD.</li>
+  </ul>
+  <h3>Etiquette</h3>
+  <ul>
+    <li>MRT: queue, let people off first, be quiet, no eating or drinking (water included), no durian.</li>
+    <li>Escalator: stand on the left.</li>
+    <li>Hawker centres: do not sit at a table with a tissue packet on it ("chope"). Return trays.</li>
+    <li>Cross at crossings. Traffic is on the left. No tipping expected. Indoor air-con is strong.</li>
+  </ul>
+</section>
+
+<section class="reveal" id="packing" data-cat="packing">
+  <h2 class="sec"><span class="n">10</span>Packing</h2>
+  <p>Vietjet: 1 cabin bag max 56 &times; 36 &times; 23 cm plus 1 small personal item, 7 kg combined. Power bank cabin only, max 100 Wh. Liquids max 100 ml per container.</p>
+  <div class="tscroll">
+  <table class="stack">
+    <tr><th>Person</th><th>Cabin bag</th><th>Small bag</th></tr>
+    <tr><td data-l="Person"><span class="who w-dad">Soddino / Trung</span></td><td data-l="Cabin bag">4 short-sleeve tops, thin long-sleeve, 2 bottoms, underwear and socks 4 days, 2 sleepwear sets, swimsuit, pool sandals, sneakers (worn), cap, toiletries, compact umbrella</td><td data-l="Small bag">Passport, phone, charger, power bank, wallet, Type G adapter, medicines, sunglasses, earphones</td></tr>
+    <tr><td data-l="Person"><span class="who w-mum">Littino / Loan</span></td><td data-l="Cabin bag">4 short-sleeve tops or 1 light dress, thin cardigan, 2 bottoms, underwear and socks 4 days, 2 sleepwear sets, swimsuit, sandals, sneakers (worn), sun hat, toiletries, sunscreen</td><td data-l="Small bag">Passport, phone, charger, power bank, second bank card, wipes, lip balm, medicines, sunglasses</td></tr>
+    <tr><td data-l="Person"><span class="who w-henry">Henry / Gia Huy</span></td><td data-l="Cabin bag">4 short-sleeve tops, thin long-sleeve, shorts and light trousers, underwear and socks 4 days, 2 sleepwear sets, swimsuit, pool sandals, sneakers (worn), cap, toiletries</td><td data-l="Small bag">Passport, phone, charger, earphones, small cash</td></tr>
+    <tr><td data-l="Person"><span class="who w-jenny">Jenny / Lan Chi</span></td><td data-l="Cabin bag">4 short-sleeve tops, thin long-sleeve, shorts or skirt and light trousers, underwear and socks 4 days, 2 sleepwear sets, swimsuit, pool sandals, sneakers (worn), sun hat, toiletries, small comfort item</td><td data-l="Small bag">Passport, phone or earphones, wipes, snack for the plane</td></tr>
+  </table>
+  </div>
+  <p><b>Shared (parents carry):</b> 4 passports, return ticket confirmation, SG Arrival Card emails, Type G adapter, 1-2 compact umbrellas, sunscreen, insect repellent (optional), empty water bottle, ziplock for liquids.</p>
+  <p><b>Do not pack:</b> vapes, cigarettes, chewing gum, bath towels.</p>
+</section>
+
+<section class="reveal" id="open" data-cat="overview">
+  <h2 class="sec"><span class="n">11</span>Open items</h2>
+  <ul>
+    <li>Book flights (return needed before 30 Jan) and hotels.</li>
+    <li>Check Booking.com for the hotel split.</li>
+    <li>Confirm whether Vietjet uses Changi Terminal 4 (secondary sources only).</li>
+    <li>Havelock exit for Furama: Exit 1 (LTA) or Exit 5 (some guides). Follow station signs.</li>
+    <li>CUBE bathroom: private or shared not confirmed.</li>
+  </ul>
+</section>
+
+<div class="empty" id="empty">No results. Try another word or tap "All".</div>
+
+</main>
+
+<nav class="bottom" aria-label="Quick navigation">
+  <a href="#itinerary"><span class="e">&#128197;</span>Days</a>
+  <a href="#mrt"><span class="e">&#128647;</span>MRT</a>
+  <a href="#guides"><span class="e">&#129517;</span>Guides</a>
+  <a href="#tasks"><span class="e">&#9989;</span>Tasks</a>
+  <a href="#sessions"><span class="e">&#128172;</span>Sessions</a>
+</nav>
+<button class="totop" id="totop" aria-label="Back to top">&#8593;</button>
+
+<script>
+(function(){
+  // Countdown to departure: 30 Jan 2027 06:50 Vietnam time (UTC+7)
+  var target = new Date('2027-01-30T06:50:00+07:00').getTime();
+  function tick(){
+    var diff = target - Date.now();
+    var label = document.getElementById('cd-label');
+    if(diff <= 0){
+      document.getElementById('count').style.display='none';
+      label.textContent = 'The trip has started or finished. Enjoy!';
+      return;
+    }
+    var s = Math.floor(diff/1000);
+    document.getElementById('cd-d').textContent = Math.floor(s/86400);
+    document.getElementById('cd-h').textContent = Math.floor(s%86400/3600);
+    document.getElementById('cd-m').textContent = Math.floor(s%3600/60);
+    document.getElementById('cd-s').textContent = s%60;
+  }
+  tick(); setInterval(tick,1000);
+
+  // Reveal on scroll
+  var revs = document.querySelectorAll('.reveal');
+  if('IntersectionObserver' in window){
+    var io = new IntersectionObserver(function(es){
+      es.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target);} });
+    },{threshold:0.06});
+    revs.forEach(function(r){ io.observe(r); });
+  } else { revs.forEach(function(r){ r.classList.add('in'); }); }
+
+  // Checklists saved locally
+  document.querySelectorAll('.check input[type=checkbox]').forEach(function(cb){
+    var key = 'sgplan-' + cb.id;
+    try{ if(localStorage.getItem(key)==='1'){ cb.checked = true; } }catch(e){}
+    cb.parentElement.classList.toggle('done', cb.checked);
+    cb.addEventListener('change', function(){
+      cb.parentElement.classList.toggle('done', cb.checked);
+      try{ localStorage.setItem(key, cb.checked ? '1':'0'); }catch(e){}
+    });
+  });
+
+  // Filter + search
+  var chips = document.querySelectorAll('#chips .chip');
+  var q = document.getElementById('q');
+  var clear = document.getElementById('clear');
+  var result = document.getElementById('result');
+  var empty = document.getElementById('empty');
+  var filter = 'all';
+
+  function clearMarks(root){
+    root.querySelectorAll('mark').forEach(function(m){
+      var p = m.parentNode; p.replaceChild(document.createTextNode(m.textContent), m); p.normalize();
+    });
+  }
+  function markText(root, term){
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    var nodes = [];
+    while(walker.nextNode()){ nodes.push(walker.currentNode); }
+    var re = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'ig');
+    nodes.forEach(function(n){
+      if(!n.nodeValue.trim() || n.parentNode.closest('script,style,summary')) {
+        if(!n.nodeValue.trim()) return;
+      }
+      if(!re.test(n.nodeValue)) return;
+      re.lastIndex = 0;
+      var span = document.createElement('span');
+      span.innerHTML = n.nodeValue.replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];}).replace(re, function(m){ return '<mark>'+m+'</mark>'; });
+      n.parentNode.replaceChild(span, n);
+    });
+  }
+
+  function apply(){
+    var term = q.value.trim().toLowerCase();
+    clear.style.display = term ? 'block' : 'none';
+    var sections = document.querySelectorAll('main > section');
+    var shown = 0;
+    sections.forEach(function(sec){
+      clearMarks(sec);
+      var cats = (sec.getAttribute('data-cat')||'').split(/\s+/);
+      var items = sec.querySelectorAll('.item');
+      var secOk = true;
+
+      if(filter !== 'all'){
+        if(filter === 'day1' || filter === 'day2' || filter === 'day3' || filter === 'day4'){
+          if(items.length){
+            var any = false;
+            items.forEach(function(it){
+              var days = (it.getAttribute('data-day')||'').split(/\s+/);
+              var ok = days.indexOf(filter) !== -1;
+              it.classList.toggle('hide', !ok);
+              if(ok) any = true;
+            });
+            secOk = any || cats.indexOf(filter) !== -1 && items.length===0;
+          } else {
+            secOk = cats.indexOf(filter) !== -1;
+          }
+        } else {
+          secOk = cats.indexOf(filter) !== -1;
+          items.forEach(function(it){ it.classList.remove('hide'); });
+        }
+      } else {
+        items.forEach(function(it){ it.classList.remove('hide'); });
+      }
+
+      if(secOk && term){
+        var txt = sec.textContent.toLowerCase();
+        secOk = txt.indexOf(term) !== -1;
+      }
+      sec.classList.toggle('hide', !secOk);
+      if(secOk){
+        shown++;
+        sec.classList.add('in');
+        if(term){
+          markText(sec, term);
+          sec.querySelectorAll('details').forEach(function(d){
+            if(d.textContent.toLowerCase().indexOf(term)!==-1) d.open = true;
+          });
+        }
+      }
+    });
+    empty.style.display = shown ? 'none' : 'block';
+    if(term || filter !== 'all'){
+      result.textContent = shown + (shown===1 ? ' section' : ' sections') + ' shown';
+    } else { result.textContent = ''; }
+  }
+
+  chips.forEach(function(c){
+    c.addEventListener('click', function(){
+      chips.forEach(function(x){ x.classList.remove('on'); });
+      c.classList.add('on');
+      filter = c.getAttribute('data-f');
+      apply();
+    });
+  });
+  q.addEventListener('input', apply);
+  clear.addEventListener('click', function(){ q.value=''; apply(); q.focus(); });
+
+  // Back to top
+  var top = document.getElementById('totop');
+  window.addEventListener('scroll', function(){ top.classList.toggle('show', window.scrollY > 600); }, {passive:true});
+  top.addEventListener('click', function(){ window.scrollTo({top:0,behavior:'smooth'}); });
+})();
+</script>
+</body>
+</html>
