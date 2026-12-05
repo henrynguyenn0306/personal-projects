@@ -14,13 +14,16 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 const CUBIE_SIZE = 1;
 // No air between cubies: they sit flush and read as one solid block.
 const SPACING = CUBIE_SIZE;
-// Stickers are smaller than the cell so a thin dark gap of cube body shows
-// between them, like the plastic frame on a Rubik's cube.
-// Stickers almost fill each cell; the thick black outline is painted
-// on the sticker texture and reads as the grid line.
-const STICKER_SIZE = 1;
+// Each cubie is a solid black box that fills its grid cell. Stickers are
+// inset so a thick black rim of cubie body shows around every square —
+// including the outer silhouette edges and corners, from any angle.
+// The gap between two stickers is 2 * STICKER_MARGIN; the outer rim is
+// STICKER_MARGIN (plus the black side of the cubie when you look around
+// an edge).
+const STICKER_MARGIN = 0.09;
+const STICKER_SIZE = CUBIE_SIZE - STICKER_MARGIN * 2;
 // Sit the sticker just outside the cubie face so it does not z-fight (flicker).
-const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.004;
+const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.008;
 
 // Flat cream for empty squares. Material.color tints the white fill of
 // the sticker texture; the black outline in the texture stays black.
@@ -52,7 +55,7 @@ const GHOST_OPACITY = 0.4; // see-through preview of the selected shape
 const WHEEL_ORBIT_MAX_PX = 40; // biggest wheel step we orbit by (a mouse notch is ~100)
 const PINCH_ZOOM_PER_PX = 0.01; // pinch: zoom factor is exp(deltaY * this)
 const PINCH_MAX_PX = 50; // biggest pinch step we zoom by
-const SHAPE_ICON_SIZE = 0.78; // world size of the icon plane on a sticker
+const SHAPE_ICON_SIZE = 0.62; // world size of the icon plane on a sticker
 
 // Every shape in the game is described here. To add a new shape later, put
 // its info in SHAPES and add its id to OFFERED — the card row builds itself.
@@ -153,9 +156,11 @@ function makeStickerTexture(size) {
   ctx.fillStyle = "#141414";
   ctx.fillRect(0, 0, size, size);
 
-  const stroke = size * 0.11;
-  const inset = stroke * 0.55;
-  const radius = size * 0.1;
+  // Modest cartoon outline only. The thick grid is the inset cubie body,
+  // so this stroke stays thin or it would double the black between squares.
+  const stroke = size * 0.05;
+  const inset = stroke * 0.6;
+  const radius = size * 0.12;
   roundedRectPath(
     ctx,
     inset,
@@ -174,6 +179,11 @@ function makeStickerTexture(size) {
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.colorSpace = THREE.SRGBColorSpace;
+  // No mipmaps: a mipmapped cream/black edge can bleed into a light halo
+  // at grazing angles, which is part of why the outer rim disappeared.
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
   return texture;
 }
