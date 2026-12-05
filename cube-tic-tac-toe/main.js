@@ -1,5 +1,5 @@
-// Tic Tac Toe ^2 — v0.1 step 1c
-// A glowing energy cube you can spin and zoom. No clicking or game rules yet.
+// Tic Tac Toe ^2 — v0.1 step 2
+// A glowing energy cube you can spin, zoom, and click to mark. No turns or win check yet.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -24,6 +24,12 @@ const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.004;
 const ENERGY_COLOR = new THREE.Color(0x3cf4ff);
 // Solid cube body — a deep blue, not the glow color.
 const BODY_COLOR = new THREE.Color(0x152238);
+// One mark color for now. A warm orange-magenta so it stands out from the cyan tiles.
+// A second player color will come later.
+const MARK_COLOR = new THREE.Color(0xff4a6b);
+const HOVER_MIX = 0.35; // how far hover blends the color toward white
+const CLICK_MAX_MOVE = 5; // pixels: more than this is a drag, not a click
+const WHITE = new THREE.Color(0xffffff);
 
 // Cap the sharpness so bloom stays affordable on older laptops (like a 2017 MacBook).
 const MAX_PIXEL_RATIO = 1.5;
@@ -297,6 +303,9 @@ controls.update();
 const cubeGroup = new THREE.Group();
 scene.add(cubeGroup);
 
+// All 54 sticker meshes. The raycaster checks only this list, never the cubie bodies.
+const stickers = [];
+
 const stickerTexture = makeStickerTexture(256);
 
 // The 27 cubies are a solid deep-blue body packed into one block.
@@ -344,9 +353,12 @@ for (let i = -1; i <= 1; i++) {
  *   row 0 is the top of the face, col 0 is the left of the face.
  */
 function addSticker(cubie, face, i, j, k) {
-  const sticker = new THREE.Mesh(stickerGeometry, stickerMaterial);
+  // Clone the material so later we can recolor this one sticker without
+  // changing all the others. They still share the same swirl texture.
+  const sticker = new THREE.Mesh(stickerGeometry, stickerMaterial.clone());
   const { row, col } = faceRowCol(face, i, j, k);
-  sticker.userData = { face, row, col };
+  sticker.userData = { face, row, col, marked: false };
+  stickers.push(sticker);
 
   // Place the plane on the outward face, then rotate it so it looks outward
   // (PlaneGeometry faces +Z by default).
@@ -409,6 +421,83 @@ function onResize() {
 }
 
 window.addEventListener("resize", onResize);
+
+// --- Hover and click --------------------------------------------------------
+// Raycasting: we shoot a math "ray" from the camera through the mouse
+// position and see which sticker plane it hits first, if any.
+const raycaster = new THREE.Raycaster();
+const pointerNdc = new THREE.Vector2();
+let hoveredSticker = null;
+let pointerDownPos = null;
+
+/** Convert a mouse event into clip-space coordinates (-1 to +1) for the raycaster. */
+function pointerToNdc(event) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+}
+
+/** Return the front-most sticker under the pointer, or null. */
+function stickerAtPointer(event) {
+  pointerToNdc(event);
+  raycaster.setFromCamera(pointerNdc, camera);
+  const hits = raycaster.intersectObjects(stickers);
+  return hits.length > 0 ? hits[0].object : null;
+}
+
+/**
+ * Paint a sticker its current color: mark color if it is marked, otherwise
+ * the cyan energy color. If it is hovered, blend a little toward white so
+ * it looks brighter.
+ */
+function paintSticker(sticker, hovered) {
+  const base = sticker.userData.marked ? MARK_COLOR : ENERGY_COLOR;
+  sticker.material.color.copy(base);
+  if (hovered) {
+    sticker.material.color.lerp(WHITE, HOVER_MIX);
+  }
+}
+
+function setHovered(sticker) {
+  if (hoveredSticker === sticker) return;
+  if (hoveredSticker) paintSticker(hoveredSticker, false);
+  hoveredSticker = sticker;
+  if (hoveredSticker) paintSticker(hoveredSticker, true);
+  renderer.domElement.style.cursor = hoveredSticker ? "pointer" : "default";
+}
+
+renderer.domElement.addEventListener("pointermove", (event) => {
+  setHovered(stickerAtPointer(event));
+});
+
+renderer.domElement.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  // Remember where the press started so we can tell a click from a drag.
+  pointerDownPos = { x: event.clientX, y: event.clientY };
+});
+
+renderer.domElement.addEventListener("pointerup", (event) => {
+  if (event.button !== 0 || pointerDownPos === null) return;
+  const dx = event.clientX - pointerDownPos.x;
+  const dy = event.clientY - pointerDownPos.y;
+  const moved = Math.hypot(dx, dy);
+  pointerDownPos = null;
+
+  // If the pointer traveled more than a few pixels, the player was spinning
+  // the cube with OrbitControls — do not mark a square.
+  if (moved >= CLICK_MAX_MOVE) return;
+
+  const sticker = stickerAtPointer(event);
+  if (!sticker || sticker.userData.marked) return;
+  sticker.userData.marked = true;
+  paintSticker(sticker, hoveredSticker === sticker);
+});
+
+renderer.domElement.addEventListener("pointerleave", () => {
+  pointerDownPos = null;
+  setHovered(null);
+});
+
 
 // --- Animation loop ---------------------------------------------------------
 const clock = new THREE.Clock();
