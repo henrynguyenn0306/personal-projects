@@ -1,127 +1,198 @@
+/* Full-window canvas: the 3D view fills the page with no scrollbars. */
+
 * {
-  margin: 0;
-  padding: 0;
   box-sizing: border-box;
 }
 
+html,
 body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
+  background: #000000;
   font-family: system-ui, -apple-system, sans-serif;
-  background: #000;
-  color: #fff;
+  color: #f2f2f5;
 }
 
 canvas {
   display: block;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
 }
 
+/* Small title overlay in the corner so it never covers the cube. */
 #hud {
-  position: fixed;
-  top: 1rem;
-  left: 1rem;
+  position: absolute;
+  top: 16px;
+  left: 20px;
   pointer-events: none;
-  text-shadow: 0 2px 8px rgba(0,0,0,0.9);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+  z-index: 2;
 }
 
 #hud h1 {
-  font-size: 1.5rem;
-  font-weight: 300;
-  margin-bottom: 0.25rem;
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
 }
 
-#hud p {
+#hint {
+  margin: 4px 0 0;
   font-size: 0.9rem;
-  opacity: 0.7;
-  margin-bottom: 0.1rem;
+  opacity: 0.75;
 }
 
 #turn {
-  margin-top: 0.5rem;
-  font-weight: 500;
-  opacity: 1;
+  margin: 10px 0 0;
+  font-size: 1.1rem;
+  font-weight: 650;
 }
 
-#hand {
-  position: fixed;
-  bottom: 0;
+/* Card-game hand: a row of cards under the cube. The bar itself does not
+   capture clicks, so you can still drag the cube around the cards. */
+.hand {
+  position: absolute;
   left: 0;
   right: 0;
-  height: 100px;
+  bottom: 14px;
   display: flex;
   justify-content: center;
-  gap: 1rem;
-  padding: 1rem;
+  align-items: flex-end;
+  gap: 12px;
+  pointer-events: none;
+  z-index: 2;
 }
 
+/* Invisible hit area: no box, only the floating shape is visible. */
 .shape-card {
+  pointer-events: auto;
   position: relative;
-  width: 80px;
-  height: 80px;
+  width: 100px;
+  padding: 8px;
+  border: 0;
+  border-radius: 0;
   background: transparent;
-  border: none;
   box-shadow: none;
+  color: #f2f2f5;
   cursor: pointer;
-  transition: transform 0.2s;
-  pointer-events: all;
+  text-align: center;
+  font: inherit;
+  appearance: none;
+  -webkit-appearance: none;
 }
 
-.shape-card:hover {
-  transform: translateY(-6px) scale(1.08);
+.shape-card:focus {
+  outline: none;
 }
 
-.shape-card.selected {
-  transform: translateY(-10px) scale(1.12);
+.shape-card:hover .shape-card-preview,
+.shape-card:focus-visible .shape-card-preview {
+  transform: translateY(-6px);
+  filter:
+    drop-shadow(0 8px 10px rgba(0, 0, 0, 0.45))
+    drop-shadow(0 0 10px color-mix(in srgb, var(--player-color) 50%, transparent));
 }
 
-.shape-card canvas {
+.shape-card.is-selected .shape-card-preview {
+  transform: translateY(-8px);
+  filter:
+    drop-shadow(0 8px 12px rgba(0, 0, 0, 0.45))
+    drop-shadow(0 0 14px color-mix(in srgb, var(--player-color) 80%, transparent));
+}
+
+.shape-card-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  margin: 0 auto;
+  background: transparent;
+  filter: drop-shadow(0 5px 8px rgba(0, 0, 0, 0.55));
+  pointer-events: none;
+  transition:
+    transform 0.16s ease,
+    filter 0.16s ease;
+}
+
+/* Hidden until hover/focus: name, tag icons, and ability sit above the card. */
+.shape-card-info {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%) translateY(8px);
+  width: max-content;
+  min-width: 168px;
+  max-width: 230px;
+  padding: 10px 14px 12px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #2a3140 0%, #1a1e28 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  color: #f2f2f5;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  text-align: center;
+  z-index: 3;
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease,
+    visibility 0.16s ease;
+}
+
+.shape-card-info::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+  background: #1a1e28;
+  border-right: 1px solid rgba(255, 255, 255, 0.16);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.shape-card:hover .shape-card-info,
+.shape-card:focus-visible .shape-card-info {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+.shape-card-name {
+  display: block;
+  font-size: 0.95rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.shape-card-tags {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  margin: 7px 0 6px;
+}
+
+.tag-icon {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  color: #e8eaee;
+}
+
+.tag-icon svg {
   width: 100%;
   height: 100%;
   display: block;
 }
 
-.card-info {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  background: rgba(0, 0, 0, 0.9);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 6px;
-  padding: 8px 10px;
-  min-width: 120px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s;
-  white-space: nowrap;
-}
-
-.shape-card:hover .card-info {
-  opacity: 1;
-}
-
-.card-info-name {
-  font-weight: 600;
-  font-size: 0.9rem;
-  margin-bottom: 4px;
-}
-
-.card-info-tags {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 4px;
-}
-
-.tag-icon {
-  width: 14px;
-  height: 14px;
-  opacity: 0.7;
-  fill: currentColor;
-}
-
-.card-info-ability {
+.shape-card-ability {
+  display: block;
   font-size: 0.75rem;
-  opacity: 0.7;
-  font-style: italic;
+  line-height: 1.35;
+  opacity: 0.8;
 }
