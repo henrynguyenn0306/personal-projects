@@ -45,7 +45,13 @@ const FACE_SHADE = {
 // Pixels the pointer must travel from a sticker before it counts as a twist
 // drag (less than this is a click).
 const TWIST_THRESHOLD = 10;
-const TWIST_DURATION = 250; // milliseconds for a 90-degree layer turn
+const SETTLE_DURATION = 150; // milliseconds to finish (or undo) a twist after release
+const GHOST_OPACITY = 0.4; // see-through preview of the selected shape
+
+// Trackpad / wheel tuning (see the wheel handler for how these are used).
+const WHEEL_ORBIT_MAX_PX = 40; // biggest wheel step we orbit by (a mouse notch is ~100)
+const PINCH_ZOOM_PER_PX = 0.01; // pinch: zoom factor is exp(deltaY * this)
+const PINCH_MAX_PX = 50; // biggest pinch step we zoom by
 const SHAPE_ICON_SIZE = 0.78; // world size of the icon plane on a sticker
 
 // Every shape in the game is described here. To add a new shape later, put
@@ -359,7 +365,8 @@ const controls = new OrbitControls(camera, renderer.domElement);
 // Look around is right-drag only. Left-drag used to also orbit, which made
 // twisting almost impossible: OrbitControls would capture the pointer (or
 // start a rotate if the press missed a sticker by a few pixels) and our
-// twist gesture never got a chance.
+// twist gesture never got a chance. The mouse wheel / trackpad is handled by
+// our own wheel handler below.
 controls.mouseButtons = {
   LEFT: -1,
   MIDDLE: THREE.MOUSE.DOLLY,
@@ -379,6 +386,75 @@ controls.update();
 renderer.domElement.addEventListener("contextmenu", (event) => {
   event.preventDefault();
 });
+
+// --- Trackpad and wheel -----------------------------------------------------
+// On a Mac trackpad a two-finger drag arrives as wheel events WITHOUT ctrlKey,
+// and a pinch arrives as wheel events WITH ctrlKey. We handle both ourselves:
+//  - two-finger drag (or a plain mouse wheel): orbit around the cube. The
+//    scale is the same as OrbitControls' drag-rotate: a full canvas height of
+//    movement is one full turn (2*PI * pixels / canvas height). The signs make
+//    the cube follow your fingers (macOS "natural" scrolling).
+//  - pinch: zoom by exp(deltaY * 0.01) per event, clamped to min/max distance.
+// OrbitControls' own wheel zoom never sees these events (we stop them first),
+// but its zoom stays on for middle-drag and two-finger touch pinch.
+
+/** Wheel deltas can be in pixels, lines or pages; turn them into pixels. */
+function wheelPixels(event) {
+  if (event.deltaMode === 1) return { x: event.deltaX * 16, y: event.deltaY * 16 };
+  if (event.deltaMode === 2) {
+    return { x: event.deltaX * window.innerHeight, y: event.deltaY * window.innerHeight };
+  }
+  return { x: event.deltaX, y: event.deltaY };
+}
+
+const clampNumber = (value, min, max) => Math.min(max, Math.max(min, value));
+
+/** Move the camera around the target by horizontal / vertical angles (radians). */
+function orbitCameraBy(deltaTheta, deltaPhi) {
+  const offset = camera.position.clone().sub(controls.target);
+  const spherical = new THREE.Spherical().setFromVector3(offset);
+  spherical.theta += deltaTheta;
+  spherical.phi = clampNumber(spherical.phi + deltaPhi, 0.01, Math.PI - 0.01);
+  offset.setFromSpherical(spherical);
+  camera.position.copy(controls.target).add(offset);
+  camera.lookAt(controls.target);
+}
+
+/** Zoom the camera in/out by a factor (below 1 = closer), within the limits. */
+function zoomCameraBy(factor) {
+  const offset = camera.position.clone().sub(controls.target);
+  const distance = clampNumber(
+    offset.length() * factor,
+    controls.minDistance,
+    controls.maxDistance,
+  );
+  camera.position.copy(controls.target).add(offset.setLength(distance));
+}
+
+// Capture phase on window, so this runs before OrbitControls' own wheel
+// listener on the canvas; stopPropagation keeps that one from running.
+window.addEventListener(
+  "wheel",
+  (event) => {
+    if (event.target !== renderer.domElement) return;
+    event.preventDefault(); // no page scroll / browser zoom
+    event.stopPropagation();
+
+    const delta = wheelPixels(event);
+    if (event.ctrlKey) {
+      // Pinch: fingers apart sends a negative deltaY, which zooms in.
+      const dy = clampNumber(delta.y, -PINCH_MAX_PX, PINCH_MAX_PX);
+      zoomCameraBy(Math.exp(dy * PINCH_ZOOM_PER_PX));
+    } else {
+      // Two-finger drag: orbit like OrbitControls does for a mouse drag.
+      const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
+      const dx = clampNumber(delta.x, -WHEEL_ORBIT_MAX_PX, WHEEL_ORBIT_MAX_PX);
+      const dy = clampNumber(delta.y, -WHEEL_ORBIT_MAX_PX, WHEEL_ORBIT_MAX_PX);
+      orbitCameraBy(dx * perPixel, dy * perPixel);
+    }
+  },
+  { capture: true, passive: false },
+);
 
 // --- Build the cube ---------------------------------------------------------
 // Every part of the cube lives in this group, so later we can spin or explode
@@ -546,6 +622,11 @@ window.addEventListener("resize", onResize);
 let currentPlayer = 0;
 // The id of the shape card that is selected, or null if none is selected.
 let selectedShapeId = null;
+// The square under the pointer, or null (used for the hover tint and the ghost).
+let hoveredSticker = null;
+// The layer that is picked up or turning right now, or null. While it is set,
+// the player cannot start another twist or place a shape.
+let activeTwist = null;
 
 const turnLabel = document.getElementById("turn");
 const handEl = document.getElementById("hand");
@@ -583,24 +664,43 @@ function updateTurnUi() {
 }
 
 /**
- * Build the card row from OFFERED and SHAPES. Click a card to select it;
- * click it again to deselect. More shapes later just means more cards here.
+ * Build the offer row from OFFERED and SHAPES. Click an offered shape to
+ * select it: all offers then hide and a round X button takes their place.
+ * The X cancels the selection (nothing else happens).
  */
 function renderHand() {
   handEl.replaceChildren();
+
+  if (selectedShapeId !== null) {
+    const slot = document.createElement("div");
+    slot.className = "shape-cancel-slot";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "shape-cancel";
+    cancel.setAttribute("aria-label", "Cancel");
+    cancel.title = "Cancel";
+    cancel.innerHTML =
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/></svg>';
+    cancel.addEventListener("click", () => {
+      selectedShapeId = null;
+      renderHand();
+    });
+    slot.appendChild(cancel);
+    handEl.appendChild(slot);
+    updateGhost();
+    return;
+  }
+
   for (const id of OFFERED) {
     const shape = SHAPES[id];
     const card = document.createElement("button");
     card.type = "button";
     card.className = "shape-card";
     card.dataset.shapeId = shape.id;
-    if (selectedShapeId === shape.id) {
-      card.classList.add("is-selected");
-    }
 
     card.setAttribute("aria-label", shape.name);
 
-    // Tags + ability sit above the ring and fade in on hover/selection.
+    // Tags + ability sit above the ring and fade in on hover.
     const meta = document.createElement("div");
     meta.className = "shape-card-meta";
 
@@ -625,11 +725,54 @@ function renderHand() {
 
     card.append(meta, preview, name);
     card.addEventListener("click", () => {
-      selectedShapeId = selectedShapeId === shape.id ? null : shape.id;
+      selectedShapeId = shape.id;
       renderHand();
     });
     handEl.appendChild(card);
   }
+  updateGhost();
+}
+
+// --- Ghost preview ----------------------------------------------------------
+// While a shape is selected, hovering an empty square shows the shape on it at
+// about 40% opacity. One shared mesh is moved from square to square.
+const ghostTextures = new Map();
+const ghostMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(SHAPE_ICON_SIZE, SHAPE_ICON_SIZE),
+  new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: GHOST_OPACITY,
+    depthWrite: false,
+    toneMapped: false,
+  }),
+);
+ghostMesh.position.z = 0.012;
+ghostMesh.visible = false;
+ghostMesh.raycast = () => {}; // the ghost must never catch clicks or hovers
+
+/** Show the ghost on the hovered square, or hide it when it does not apply. */
+function updateGhost() {
+  const sticker = hoveredSticker;
+  const show =
+    selectedShapeId !== null &&
+    activeTwist === null &&
+    sticker !== null &&
+    sticker.userData.owner === null;
+  if (!show) {
+    ghostMesh.visible = false;
+    return;
+  }
+  const key = selectedShapeId + ":" + currentPlayer;
+  if (!ghostTextures.has(key)) {
+    ghostTextures.set(
+      key,
+      makeShapeIconTexture(selectedShapeId, PLAYER_COLOR_CSS[currentPlayer]),
+    );
+  }
+  ghostMesh.material.map = ghostTextures.get(key);
+  ghostMesh.material.needsUpdate = true;
+  sticker.add(ghostMesh);
+  ghostMesh.visible = true;
 }
 
 /**
@@ -674,7 +817,6 @@ requestAnimationFrame(applyViewOffset);
 // position and see which sticker plane it hits first, if any.
 const raycaster = new THREE.Raycaster();
 const pointerNdc = new THREE.Vector2();
-let hoveredSticker = null;
 
 /** Convert a mouse event into clip-space coordinates (-1 to +1) for the raycaster. */
 function pointerToNdc(event) {
@@ -722,6 +864,7 @@ function setHovered(sticker) {
   if (hoveredSticker) paintSticker(hoveredSticker, false);
   hoveredSticker = sticker;
   if (hoveredSticker) paintSticker(hoveredSticker, true);
+  updateGhost();
   const canPlace = hoveredSticker && hoveredSticker.userData.owner === null;
   renderer.domElement.style.cursor = canPlace ? "pointer" : "default";
 }
@@ -741,9 +884,6 @@ const FACE_NORMALS = [
   { face: "bottom", normal: new THREE.Vector3(0, -1, 0) },
 ];
 
-// The layer that is turning right now, or null. While it is set, the
-// player cannot start another twist or place a shape.
-let activeTwist = null;
 
 /** Round a vector to the nearest axis direction, e.g. (0.98, 0.1, 0) -> (1, 0, 0). */
 function snapToAxis(vector) {
@@ -772,12 +912,16 @@ function worldToScreen(point) {
 }
 
 /**
- * Work out the twist for a drag that started on `sticker`.
- * Returns { axis, layer, cubies } or null if the drag is unclear.
+ * Work out the twist for a drag that started on `cubie`.
+ * Returns { axis, cubies, screenDir, radPerPx } or null if the drag is unclear.
  *  - normal: the way the grabbed face points.
  *  - dragDir: the in-face axis the finger moved along (with a sign).
  *  - axis = normal x dragDir: turning around it slides the grabbed square
- *    along dragDir. The right-hand rule gives the direction for +90 degrees.
+ *    along dragDir. The right-hand rule gives the direction for +angles.
+ *  - screenDir: which way dragDir points on the screen (unit vector). The
+ *    drag distance along it becomes the twist angle.
+ *  - radPerPx: about 90 degrees per cell of screen distance, i.e. per
+ *    1/3 of the cube's screen size, so the grabbed square follows the finger.
  */
 function computeTwist(cubie, normal, dragX, dragY) {
   const drag = new THREE.Vector2(dragX, dragY);
@@ -790,44 +934,92 @@ function computeTwist(cubie, normal, dragX, dragY) {
     candidate.setComponent("xyz".indexOf(axisName), 1);
     if (Math.abs(candidate.dot(normal)) > 0.5) continue; // skip the normal itself
     const tip = worldToScreen(cubie.position.clone().addScaledVector(candidate, 0.5));
-    const screenDir = tip.sub(origin);
-    if (screenDir.length() < 1e-3) continue; // axis pointing at the camera
-    const alignment = screenDir.normalize().dot(drag.clone().normalize());
+    const toTip = tip.sub(origin); // half a cell on screen
+    if (toTip.length() < 1e-3) continue; // axis pointing at the camera
+    const cellPx = toTip.length() * 2;
+    const unit = toTip.normalize();
+    const alignment = unit.dot(drag.clone().normalize());
     if (best === null || Math.abs(alignment) > Math.abs(best.alignment)) {
-      best = { candidate, alignment };
+      best = { candidate, alignment, unit, cellPx };
     }
   }
   if (best === null) return null;
 
-  const dragDir = best.candidate.clone().multiplyScalar(Math.sign(best.alignment));
+  const sign = Math.sign(best.alignment) || 1;
+  const dragDir = best.candidate.clone().multiplyScalar(sign);
   const axis = new THREE.Vector3().crossVectors(normal, dragDir); // already unit length
   // The layer is every cubie at the same position along the turning axis.
   const layerValue = Math.round(cubie.position.dot(axis) / SPACING);
   const cubies = cubieMeshes.filter(
     (child) => Math.round(child.position.dot(axis) / SPACING) === layerValue,
   );
-  return { axis, cubies };
+  return {
+    axis,
+    cubies,
+    screenDir: best.unit.clone().multiplyScalar(sign),
+    radPerPx: Math.PI / 2 / Math.max(best.cellPx, 20),
+  };
 }
 
-/** Start turning a layer 90 degrees. The turn ends in finishTwist. */
-function startTwist(axis, cubies) {
-  // A temporary pivot at the cube's center: attach() keeps each cubie where it
-  // is, but makes it follow the pivot's rotation from now on.
+/**
+ * Pick up a layer: attach its 9 cubies to a temporary pivot at the cube's
+ * center. attach() keeps each cubie where it is, but makes it follow the
+ * pivot's rotation from now on. The pivot angle then follows the finger.
+ */
+function startTwist(twist) {
+  setHovered(null); // no hover tint or ghost while turning
   const pivot = new THREE.Group();
   cubeGroup.add(pivot);
-  for (const cubie of cubies) pivot.attach(cubie);
-  activeTwist = { pivot, axis, cubies, startTime: performance.now() };
+  for (const cubie of twist.cubies) pivot.attach(cubie);
+  activeTwist = {
+    pivot,
+    axis: twist.axis,
+    cubies: twist.cubies,
+    screenDir: twist.screenDir,
+    radPerPx: twist.radPerPx,
+    angle: 0, // current pivot angle in radians, always within +-90 degrees
+    settle: null, // set after release: { from, to, start, commit }
+  };
   renderer.domElement.style.cursor = "default";
 }
 
-/** Advance the running twist; called every frame. */
+/** Turn the picked-up layer to `angle` (clamped to +-90 degrees). */
+function setTwistAngle(angle) {
+  const limit = Math.PI / 2;
+  activeTwist.angle = Math.min(limit, Math.max(-limit, angle));
+  activeTwist.pivot.quaternion.setFromAxisAngle(activeTwist.axis, activeTwist.angle);
+}
+
+/** Finger moved: the angle is the drag distance along the twist direction. */
+function dragTwist(dragX, dragY) {
+  const along = dragX * activeTwist.screenDir.x + dragY * activeTwist.screenDir.y;
+  setTwistAngle(along * activeTwist.radPerPx);
+}
+
+/**
+ * Finger lifted. From 45 degrees on the turn completes (animate to +-90);
+ * below that the layer springs back to 0 and the turn is NOT used up.
+ * `cancel` forces the spring-back (e.g. a second finger touched the screen).
+ */
+function releaseTwist(cancel = false) {
+  const commit = !cancel && Math.abs(activeTwist.angle) >= Math.PI / 4;
+  activeTwist.settle = {
+    from: activeTwist.angle,
+    to: commit ? Math.sign(activeTwist.angle) * (Math.PI / 2) : 0,
+    start: performance.now(),
+    commit,
+  };
+}
+
+/** Advance the settle animation after release; called every frame. */
 function updateTwist(now) {
-  if (activeTwist === null) return;
-  const progress = Math.min(1, (now - activeTwist.startTime) / TWIST_DURATION);
-  // Ease in and out (smoothstep) so the turn starts and stops gently.
+  if (activeTwist === null || activeTwist.settle === null) return;
+  const { from, to, start, commit } = activeTwist.settle;
+  const progress = Math.min(1, (now - start) / SETTLE_DURATION);
+  // Ease in and out (smoothstep) so the motion starts and stops gently.
   const eased = progress * progress * (3 - 2 * progress);
-  activeTwist.pivot.quaternion.setFromAxisAngle(activeTwist.axis, eased * Math.PI / 2);
-  if (progress >= 1) finishTwist();
+  setTwistAngle(from + (to - from) * eased);
+  if (progress >= 1) finishTwist(commit);
 }
 
 /** Snap a quaternion to the nearest exact multiple of 90 degrees. */
@@ -839,12 +1031,14 @@ function snapQuaternion(quaternion) {
 }
 
 /**
- * Bake the turn: put the cubies back in cubeGroup, snap them to the exact
- * grid so tiny float errors never pile up, then refresh the stickers.
+ * Put the cubies back in cubeGroup and snap them to the exact grid so tiny
+ * float errors never pile up. If the turn was completed (`commit`), refresh
+ * the stickers and end the turn; if it sprang back, nothing changes.
  */
-function finishTwist() {
-  const { pivot, axis, cubies } = activeTwist;
-  pivot.quaternion.setFromAxisAngle(axis, Math.PI / 2);
+function finishTwist(commit) {
+  const { pivot, axis, cubies, settle } = activeTwist;
+  // Land on exactly +-90 degrees (or exactly 0 after a spring-back).
+  pivot.quaternion.setFromAxisAngle(axis, settle.to);
   pivot.updateMatrixWorld(true);
   for (const cubie of cubies) {
     cubeGroup.attach(cubie);
@@ -858,9 +1052,11 @@ function finishTwist() {
   cubeGroup.remove(pivot);
   activeTwist = null;
 
-  refreshStickers();
-  // A twist spends the whole turn.
-  endTurn();
+  if (commit) {
+    refreshStickers();
+    // A completed twist spends the whole turn.
+    endTurn();
+  }
 }
 
 /**
@@ -952,7 +1148,12 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
   // A second finger should cancel a pending (not-yet-fired) twist so
   // OrbitControls can take over with two-finger orbit/zoom.
   if (event.pointerType === "touch" && event.isPrimary === false) {
-    if (gesture !== null && gesture.twisted === false) endGesture();
+    if (gesture !== null) {
+      if (gesture.twisted && activeTwist !== null && activeTwist.settle === null) {
+        releaseTwist(true); // a second finger undoes the twist in progress
+      }
+      endGesture();
+    }
     return;
   }
   // Only the primary button (left mouse or one finger) starts a twist/place.
@@ -976,14 +1177,22 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
 
 renderer.domElement.addEventListener("pointermove", (event) => {
   if (gesture !== null && event.pointerId === gesture.pointerId) {
-    if (gesture.twisted || activeTwist !== null) return;
     const dx = event.clientX - gesture.startX;
     const dy = event.clientY - gesture.startY;
-    if (Math.hypot(dx, dy) < TWIST_THRESHOLD) return;
+    if (gesture.twisted) {
+      // Already twisting: the layer follows the finger.
+      if (activeTwist !== null && activeTwist.settle === null) dragTwist(dx, dy);
+      return;
+    }
+    if (activeTwist !== null || Math.hypot(dx, dy) < TWIST_THRESHOLD) return;
 
+    // Past the threshold: this is a twist, not a click. Pick the layer up.
     gesture.twisted = true;
     const twist = computeTwist(gesture.cubie, gesture.normal, dx, dy);
-    if (twist) startTwist(twist.axis, twist.cubies);
+    if (twist) {
+      startTwist(twist);
+      dragTwist(dx, dy);
+    }
     return;
   }
 
@@ -997,8 +1206,11 @@ renderer.domElement.addEventListener("pointerup", (event) => {
   const { sticker, twisted } = gesture;
   endGesture();
 
-  // A drag (even one that could not be turned into a twist) is never a click.
-  if (twisted) return;
+  // A drag is never a click. If a layer is picked up, let it go now.
+  if (twisted) {
+    if (activeTwist !== null && activeTwist.settle === null) releaseTwist();
+    return;
+  }
   // No input while a layer is turning, and nothing to place without a card.
   if (activeTwist !== null || selectedShapeId === null) return;
   // Occupied squares (or a press that only hit a cubie body) cannot be placed on.
@@ -1009,7 +1221,11 @@ renderer.domElement.addEventListener("pointerup", (event) => {
 });
 
 renderer.domElement.addEventListener("pointercancel", (event) => {
-  if (gesture !== null && event.pointerId === gesture.pointerId) endGesture();
+  if (gesture === null || event.pointerId !== gesture.pointerId) return;
+  if (gesture.twisted && activeTwist !== null && activeTwist.settle === null) {
+    releaseTwist(true);
+  }
+  endGesture();
 });
 
 renderer.domElement.addEventListener("pointerleave", () => {
