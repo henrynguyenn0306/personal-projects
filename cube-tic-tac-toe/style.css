@@ -30,6 +30,86 @@ canvas {
   z-index: 2;
 }
 
+/* Keep the hint text clear of the settings button on narrow screens. */
+#hud {
+  max-width: calc(100% - 90px);
+}
+
+/* Settings: a round gear button in the top-right corner (far from the offer
+   cards and the cancel button), with a small panel under it. */
+#settings-button {
+  position: absolute;
+  top: 14px;
+  right: 18px;
+  width: 44px;
+  height: 44px;
+  padding: 8px;
+  border: 4px solid #141414;
+  border-radius: 50%;
+  background: #fff7e8;
+  color: #141414;
+  cursor: pointer;
+  z-index: 5;
+  box-shadow: 0 3px 0 #141414;
+}
+
+#settings-button svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#settings-button:hover,
+#settings-button[aria-expanded="true"] {
+  background: #ffffff;
+  color: var(--player-color, #e8264a);
+}
+
+#settings-panel {
+  position: absolute;
+  top: 70px;
+  right: 18px;
+  width: 220px;
+  padding: 12px 14px 10px;
+  border: 4px solid #141414;
+  border-radius: 16px;
+  background: #fff7e8;
+  color: #141414;
+  font-weight: 600;
+  z-index: 5;
+  box-shadow: 0 4px 0 #141414;
+}
+
+#settings-panel[hidden] {
+  display: none;
+}
+
+#settings-panel label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+#sensitivity-value {
+  color: var(--player-color, #e8264a);
+}
+
+#sensitivity-slider {
+  width: 100%;
+  margin: 10px 0 4px;
+  accent-color: var(--player-color, #e8264a);
+  cursor: pointer;
+}
+
+.settings-note {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+  opacity: 0.7;
+}
+
 .game-title {
   margin: 0;
   font-size: 1.7rem;

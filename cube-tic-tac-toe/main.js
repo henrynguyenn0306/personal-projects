@@ -45,7 +45,7 @@ const FACE_SHADE = {
 const TWIST_THRESHOLD = 15;
 // How many times stiffer the drag is versus "90° per one cell on screen".
 // About 1.8× the pixels per 90°, so a fast short flick stays well under 60°.
-const TWIST_STIFFNESS = 1.8;
+const TWIST_STIFFNESS = 2.8; // higher = the layer follows the drag more slowly
 // Finish the twist only if the angle at release is at least this (60°).
 // Flick speed is ignored; only the angle counts.
 const TWIST_COMMIT_ANGLE = Math.PI / 3;
@@ -53,12 +53,25 @@ const SETTLE_DURATION = 150; // milliseconds to finish (or undo) a twist after r
 const GHOST_OPACITY = 0.4; // see-through preview of the selected shape
 
 // Trackpad / wheel tuning (see the wheel handler for how these are used).
+// Sensitivity slider: scales both the layer twist and the look-around.
+// 1x is the default (already lower than before); the slider goes 0.25x to 2x.
+const SENSITIVITY_MIN = 0.25;
+const SENSITIVITY_MAX = 2;
+const SENSITIVITY_KEY = "tictactoe2-sensitivity";
+let sensitivity = 1;
+try {
+  const saved = parseFloat(localStorage.getItem(SENSITIVITY_KEY));
+  if (Number.isFinite(saved)) {
+    sensitivity = Math.min(SENSITIVITY_MAX, Math.max(SENSITIVITY_MIN, saved));
+  }
+} catch (error) {
+  // Storage can be blocked (private mode); the default is fine.
+}
 const WHEEL_ORBIT_MAX_PX = 40; // biggest wheel step we orbit by (a mouse notch is ~100)
 const PINCH_ZOOM_PER_PX = 0.01; // pinch: zoom factor is exp(deltaY * this)
 const PINCH_MAX_PX = 50; // biggest pinch step we zoom by
 const LOOK_MIN_DISTANCE = 3.6;
 const LOOK_MAX_DISTANCE = 16;
-const LOOK_DAMPING = 0.08; // leftover spin after a flick, like the old orbit feel
 
 // 2.5D token size: a short, chunky piece standing just off the sticker.
 const SHAPE_FOOTPRINT = 0.54; // overall width of a plus/cross/disc
@@ -548,188 +561,72 @@ function addStarLayer(count, radius, size, brightness) {
 addStarLayer(1100, 80, 0.45, 0.85);
 addStarLayer(180, 80, 0.85, 1.15);
 
-// --- Free look (trackball) --------------------------------------------------
-// Right-drag, two-finger trackpad drag, and two-finger touch orbit the
-// camera around the cube with no pole lock and no roll: you can go over
-// the top or under the bottom and keep going, and the horizon stays
-// level. Pinch (wheel + ctrl) and middle-drag zoom, within the same
-// distance limits as before. Left-drag is still reserved for twisting.
+// --- Look around (like rubikschess) -----------------------------------------
+// This copies how https://htwins.net/rubikschess/ turns its board: two plain
+// angles, no pole limit, no inertia, a fixed turn rate per pixel.
+//  - Dragging sideways spins the cube about its own vertical axis (yaw).
+//  - Dragging up or down tilts it about the screen's horizontal axis (pitch).
+//  - The pitch is never clamped, so you can tumble over the top or under the
+//    bottom and keep going; once you are upside down, sideways drags simply
+//    keep spinning about the cube's vertical axis, as they do there.
+//  - The horizon never rolls: the camera's right vector always stays flat.
+// We move the camera instead of rotating the cube, which looks the same.
+// Right-drag, two-finger trackpad drag and two-finger touch look around;
+// pinch and middle-drag zoom. Left-drag is still reserved for twisting.
 
-const WORLD_UP = new THREE.Vector3(0, 1, 0);
-const _lookEye = new THREE.Vector3();
-const _lookRefUp = new THREE.Vector3();
-const _lookRight = new THREE.Vector3();
-const _lookRightAfter = new THREE.Vector3();
-const _lookQ = new THREE.Quaternion();
-const _lookEyeDir = new THREE.Vector3();
+const LOOK_RAD_PER_PX = 0.005; // turn rate at sensitivity 1x (the same as rubikschess)
+const START_EYE = new THREE.Vector3(5.9, 4.5, 7.05);
 
-// lookUpSign is +1 when the horizon is "world upright", and -1 after the
-// camera has gone over a pole and the view has flipped naturally.
-let lookUpSign = 1;
-let lookSpinYaw = 0;
-let lookSpinPitch = 0;
+let lookAzimuth = Math.atan2(START_EYE.x, START_EYE.z); // yaw
+let lookElevation = Math.asin(START_EYE.y / START_EYE.length()); // pitch, not clamped
+let lookDistance = START_EYE.length();
 let lookDragging = false;
-let battleActive = false; // true while the battle camera runs (input is blocked)
 
 const clampNumber = (value, min, max) => Math.min(max, Math.max(min, value));
 
-function referenceUp(target) {
-  return target.set(0, lookUpSign, 0);
-}
-
-/**
- * Set camera.up from the world-up (or the flipped world-up after a pole
- * crossing) so the horizon never rolls sideways. lookAt then rebuilds
- * the camera basis from that up.
- */
+/** Put the camera where (yaw, pitch, distance) say, with the up vector tilting along. */
 function applyCameraPose() {
-  _lookEye.copy(camera.position).sub(lookTarget);
-  if (_lookEye.lengthSq() < 1e-12) return;
-  _lookEyeDir.copy(_lookEye).normalize();
-  referenceUp(_lookRefUp);
-  camera.up.copy(_lookRefUp).addScaledVector(_lookEyeDir, -_lookRefUp.dot(_lookEyeDir));
-  if (camera.up.lengthSq() < 1e-10) {
-    // Exactly at a pole: keep any axis perpendicular to the eye.
-    camera.up.set(1, 0, 0);
-    if (Math.abs(_lookEyeDir.x) > 0.9) camera.up.set(0, 0, 1);
-  }
-  camera.up.normalize();
+  const c = Math.cos(lookElevation);
+  const s = Math.sin(lookElevation);
+  camera.position.set(
+    lookTarget.x + lookDistance * c * Math.sin(lookAzimuth),
+    lookTarget.y + lookDistance * s,
+    lookTarget.z + lookDistance * c * Math.cos(lookAzimuth),
+  );
+  // Up is the derivative of the position along the pitch, so it stays smooth
+  // through the poles and turns upside down once the pitch passes 90 degrees.
+  camera.up.set(-s * Math.sin(lookAzimuth), c, -s * Math.cos(lookAzimuth));
   camera.lookAt(lookTarget);
 }
 
 /**
- * Rotate the camera around the cube with no roll.
- * Horizontal drag yaws around the (possibly flipped) world-up axis.
- * Vertical drag pitches around the camera's right axis.
- * Going over the top or bottom flips the view naturally, but the
- * horizon stays level — never tilted sideways.
+ * Turn the view by radians: positive `turnRight` makes the cube's front move
+ * to the right; positive `turnDown` makes the front move down.
  */
-function orbitCameraBy(deltaX, deltaY, giveSpin = true) {
-  _lookEye.copy(camera.position).sub(lookTarget);
-  referenceUp(_lookRefUp);
-  _lookRight.crossVectors(_lookRefUp, _lookEye);
-  if (_lookRight.lengthSq() < 1e-10) {
-    // Nearly at a pole: use the camera's current right as a fallback.
-    _lookRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
-  }
-  _lookRight.normalize();
-
-  // Yaw first, then pitch, so a mixed drag stays on a level horizon.
-  // The sign of deltaX matches the earlier wheel/mouse mapping (callers
-  // already flip mouse deltas).
-  if (Math.abs(deltaX) > 1e-10) {
-    _lookQ.setFromAxisAngle(_lookRefUp, -deltaX);
-    _lookEye.applyQuaternion(_lookQ);
-    _lookRight.applyQuaternion(_lookQ);
-  }
-  if (Math.abs(deltaY) > 1e-10) {
-    _lookQ.setFromAxisAngle(_lookRight, deltaY);
-    _lookEye.applyQuaternion(_lookQ);
-    // If the eye went through a pole, the right vector computed from the
-    // same world-up would flip. Flip the reference up so the view inverts
-    // smoothly instead of rolling sideways.
-    _lookRightAfter.crossVectors(_lookRefUp, _lookEye);
-    if (_lookRightAfter.lengthSq() > 1e-10 && _lookRightAfter.dot(_lookRight) < 0) {
-      lookUpSign *= -1;
-    }
-  }
-  camera.position.copy(lookTarget).add(_lookEye);
+function orbitCameraBy(turnRight, turnDown) {
+  lookAzimuth -= turnRight;
+  lookElevation += turnDown;
   applyCameraPose();
-  if (giveSpin) {
-    lookSpinYaw = deltaX;
-    lookSpinPitch = deltaY;
-  }
+}
+
+/** Turn the view by a pointer movement in pixels (the cube follows the pointer). */
+function lookByPixels(dx, dy) {
+  const k = LOOK_RAD_PER_PX * sensitivity;
+  orbitCameraBy(dx * k, dy * k);
 }
 
 /** Zoom the camera in/out by a factor (below 1 = closer), within the limits. */
 function zoomCameraBy(factor) {
-  const offset = camera.position.clone().sub(lookTarget);
-  const distance = clampNumber(
-    offset.length() * factor,
-    LOOK_MIN_DISTANCE,
-    LOOK_MAX_DISTANCE,
-  );
-  camera.position.copy(lookTarget).add(offset.setLength(distance));
+  lookDistance = clampNumber(lookDistance * factor, LOOK_MIN_DISTANCE, LOOK_MAX_DISTANCE);
   applyCameraPose();
-}
-
-function updateLookDamping() {
-  if (lookDragging) return;
-  if (Math.abs(lookSpinYaw) < 1e-5 && Math.abs(lookSpinPitch) < 1e-5) {
-    lookSpinYaw = 0;
-    lookSpinPitch = 0;
-    return;
-  }
-  orbitCameraBy(lookSpinYaw, lookSpinPitch, false);
-  lookSpinYaw *= 1 - LOOK_DAMPING;
-  lookSpinPitch *= 1 - LOOK_DAMPING;
 }
 
 function resetLook() {
-  lookUpSign = 1;
-  lookSpinYaw = 0;
-  lookSpinPitch = 0;
+  lookAzimuth = Math.atan2(START_EYE.x, START_EYE.z);
+  lookElevation = Math.asin(START_EYE.y / START_EYE.length());
+  lookDistance = START_EYE.length();
   lookDragging = false;
-  camera.position.set(5.9, 4.5, 7.05);
-  camera.up.set(0, 1, 0);
-  camera.lookAt(lookTarget);
-}
-
-function stopLookSpin() {
-  lookSpinYaw = 0;
-  lookSpinPitch = 0;
-}
-
-// --- Battle camera ------------------------------------------------------------
-// The camera is described by azimuth (around the up axis), elevation (above
-// the horizon) and distance. Easing those three keeps the horizon level the
-// whole way, so a fly-to can never leave a sideways roll.
-
-function getOrbitState() {
-  _lookEye.copy(camera.position).sub(lookTarget);
-  const dist = Math.max(1e-6, _lookEye.length());
-  return {
-    az: Math.atan2(_lookEye.x, _lookEye.z),
-    el: Math.asin(clampNumber((lookUpSign * _lookEye.y) / dist, -1, 1)),
-    dist,
-    sign: lookUpSign,
-  };
-}
-
-function setOrbitState(state) {
-  const c = Math.cos(state.el);
-  lookUpSign = state.sign;
-  camera.position.set(
-    lookTarget.x + state.dist * c * Math.sin(state.az),
-    lookTarget.y + state.dist * state.sign * Math.sin(state.el),
-    lookTarget.z + state.dist * c * Math.cos(state.az),
-  );
   applyCameraPose();
-}
-
-/** Ease the camera to `target` (an orbit state) with a smooth in-out curve. */
-function flyCameraTo(target, ms) {
-  return new Promise((resolve) => {
-    stopLookSpin();
-    const from = getOrbitState();
-    // Take the short way around.
-    let dAz = target.az - from.az;
-    dAz = ((((dAz + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
-    const start = performance.now();
-    function frame(now) {
-      const u = Math.min(1, (now - start) / ms);
-      const e = u * u * (3 - 2 * u);
-      setOrbitState({
-        az: from.az + dAz * e,
-        el: from.el + (target.el - from.el) * e,
-        dist: from.dist + (target.dist - from.dist) * e,
-        sign: from.sign,
-      });
-      if (u < 1) requestAnimationFrame(frame);
-      else resolve();
-    }
-    requestAnimationFrame(frame);
-  });
 }
 
 // Right-drag looks around, so stop the browser's context menu on the canvas.
@@ -740,10 +637,9 @@ renderer.domElement.addEventListener("contextmenu", (event) => {
 // --- Trackpad and wheel -----------------------------------------------------
 // On a Mac trackpad a two-finger drag arrives as wheel events WITHOUT ctrlKey,
 // and a pinch arrives as wheel events WITH ctrlKey. We handle both ourselves:
-//  - two-finger drag (or a plain mouse wheel): tumble around the cube. The
-//    scale is the same as the old drag-rotate: a full canvas height of
-//    movement is one full turn (2*PI * pixels / canvas height). The signs make
-//    the cube follow your fingers (macOS "natural" scrolling).
+//  - two-finger drag (or a plain mouse wheel): look around, at the same turn
+//    rate as a mouse drag. The signs make the cube follow your fingers
+//    (macOS "natural" scrolling).
 //  - pinch: zoom by exp(deltaY * 0.01) per event, clamped to min/max distance.
 
 /** Wheel deltas can be in pixels, lines or pages; turn them into pixels. */
@@ -763,7 +659,6 @@ window.addEventListener(
     if (event.target !== renderer.domElement) return;
     event.preventDefault();
     event.stopPropagation();
-    if (battleActive) return; // the battle camera is in control
 
     const delta = wheelPixels(event);
     if (event.ctrlKey) {
@@ -771,13 +666,12 @@ window.addEventListener(
       const dy = clampNumber(delta.y, -PINCH_MAX_PX, PINCH_MAX_PX);
       zoomCameraBy(Math.exp(dy * PINCH_ZOOM_PER_PX));
     } else {
-      // Two-finger drag: tumble like a trackball (no pole lock).
-      const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
+      // Two-finger drag: same turn rate as a mouse drag.
       const dx = clampNumber(delta.x, -WHEEL_ORBIT_MAX_PX, WHEEL_ORBIT_MAX_PX);
       const dy = clampNumber(delta.y, -WHEEL_ORBIT_MAX_PX, WHEEL_ORBIT_MAX_PX);
       // With natural scrolling, fingers moving right send a negative deltaX,
       // so negate to match the mouse: the cube follows your fingers.
-      orbitCameraBy(-dx * perPixel, -dy * perPixel);
+      lookByPixels(-dx, -dy);
     }
   },
   { capture: true, passive: false },
@@ -1651,6 +1545,47 @@ renderHand();
 applyViewOffset();
 requestAnimationFrame(applyViewOffset);
 
+// --- Sensitivity settings ---------------------------------------------------
+// A small gear button in the top-right corner opens a panel with one slider.
+// The value scales both the layer twist and the look-around, and is saved.
+
+const settingsButton = document.getElementById("settings-button");
+const settingsPanel = document.getElementById("settings-panel");
+const sensitivitySlider = document.getElementById("sensitivity-slider");
+const sensitivityValue = document.getElementById("sensitivity-value");
+
+function setSensitivity(value) {
+  sensitivity = clampNumber(Number(value), SENSITIVITY_MIN, SENSITIVITY_MAX);
+  sensitivitySlider.value = String(sensitivity);
+  sensitivityValue.textContent = sensitivity.toFixed(2).replace(/0$/, "") + "×";
+  try {
+    localStorage.setItem(SENSITIVITY_KEY, String(sensitivity));
+  } catch (error) {
+    // Not saved; it still works for this visit.
+  }
+}
+
+sensitivitySlider.min = String(SENSITIVITY_MIN);
+sensitivitySlider.max = String(SENSITIVITY_MAX);
+sensitivitySlider.step = "0.05";
+setSensitivity(sensitivity);
+
+sensitivitySlider.addEventListener("input", () => setSensitivity(sensitivitySlider.value));
+
+settingsButton.addEventListener("click", () => {
+  const open = settingsPanel.hidden;
+  settingsPanel.hidden = !open;
+  settingsButton.setAttribute("aria-expanded", String(open));
+});
+
+// Clicking anywhere else closes the panel.
+document.addEventListener("pointerdown", (event) => {
+  if (settingsPanel.hidden) return;
+  if (settingsPanel.contains(event.target) || settingsButton.contains(event.target)) return;
+  settingsPanel.hidden = true;
+  settingsButton.setAttribute("aria-expanded", "false");
+});
+
 // --- Hover and click --------------------------------------------------------
 // Raycasting: we shoot a math "ray" from the camera through the mouse
 // position and see which sticker plane it hits first, if any.
@@ -2313,12 +2248,15 @@ function updateElectricFx(time) {
 // --- Attack phase -----------------------------------------------------------
 // One attack takes about a second: a short wind-up lift, a spin, the hit
 // (with particles), then a settle. Attackers go one at a time.
-const ATTACK_MS = 1000;
-const ATTACK_WINDUP = 0.2; // share of ATTACK_MS spent lifting before the spin
-const ATTACK_HIT = 0.8; // the hit lands here, when the spin ends
+// Phases, as shares of ATTACK_MS: wind-up lift, spin (slowing to a full stop),
+// a quick slam back down, then a short recovery. The hit (damage + particles)
+// lands when the shape touches down after the spin has finished.
+const ATTACK_MS = 1150;
+const ATTACK_WINDUP = 0.17; // wind-up ends, the spin starts
+const ATTACK_SPIN_END = 0.72; // the spin has come to rest
+const ATTACK_HIT = 0.8; // touchdown: the hit lands
 const ATTACK_SPIN_TURNS = 1.25; // Plus and Cross look the same every quarter turn
 const ATTACK_PAUSE_MS = 200; // short breather before the next attacker
-const BATTLE_CAM_MS = 400; // camera fly-to / fly-back time
 
 // --- Particles (flat cartoon bursts, pooled, unlit) -------------------------
 const PARTICLE_POOL_SIZE = 96;
@@ -2329,6 +2267,9 @@ const _partOrigin = new THREE.Vector3();
 const _partNormal = new THREE.Vector3();
 const _partTangent = new THREE.Vector3();
 const _partBitangent = new THREE.Vector3();
+const _partSide = new THREE.Vector3();
+const _partDir = new THREE.Vector3();
+const _partFrom = new THREE.Vector3();
 
 function initParticlePool() {
   for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
@@ -2382,19 +2323,35 @@ function spawnBurst(origin, normal, color, options) {
   if (Math.abs(_partNormal.dot(_partTangent)) > 0.8) _partTangent.set(0, 0, 1);
   _partTangent.cross(_partNormal).normalize();
   _partBitangent.crossVectors(_partNormal, _partTangent).normalize();
+  if (options.direction) _partSide.crossVectors(_partNormal, options.direction).normalize();
 
   for (let i = 0; i < count; i++) {
     const p = takeParticle();
     if (!p) break;
-    const angle = Math.random() * Math.PI * 2;
-    const out = 0.35 + Math.random();
-    const lift = 0.4 + Math.random() * 0.9;
-    p.vel
-      .copy(_partTangent)
-      .multiplyScalar(Math.cos(angle) * out)
-      .addScaledVector(_partBitangent, Math.sin(angle) * out)
-      .addScaledVector(_partNormal, lift)
-      .multiplyScalar(speed * (0.65 + Math.random() * 0.7));
+    if (options.direction) {
+      // A spray: mostly along `direction` (in the face), fanned out by
+      // `spread` radians and lifting a little off the surface.
+      const angle = (Math.random() * 2 - 1) * options.spread;
+      const out = 0.75 + Math.random() * 0.75;
+      const lift = 0.2 + Math.random() * 0.5;
+      p.vel
+        .copy(options.direction)
+        .multiplyScalar(Math.cos(angle) * out)
+        .addScaledVector(_partSide, Math.sin(angle) * out)
+        .addScaledVector(_partNormal, lift)
+        .multiplyScalar(speed * (0.7 + Math.random() * 0.6));
+    } else {
+      // A burst in every direction.
+      const angle = Math.random() * Math.PI * 2;
+      const out = 0.35 + Math.random();
+      const lift = 0.4 + Math.random() * 0.9;
+      p.vel
+        .copy(_partTangent)
+        .multiplyScalar(Math.cos(angle) * out)
+        .addScaledVector(_partBitangent, Math.sin(angle) * out)
+        .addScaledVector(_partNormal, lift)
+        .multiplyScalar(speed * (0.65 + Math.random() * 0.7));
+    }
     p.mesh.position.copy(origin).addScaledVector(_partNormal, 0.08);
     p.gravity = gravity;
     p.maxLife = life * (0.7 + Math.random() * 0.5);
@@ -2434,21 +2391,40 @@ function spawnFlash(origin, normal) {
   p.active = true;
 }
 
-function spawnHitBurst(sticker) {
+/**
+ * A damaged (not destroyed) shape: the burst sprays away from the attacker,
+ * along the direction from attacker to victim within the victim's face.
+ */
+function spawnHitBurst(sticker, attacker) {
   const owner = sticker.userData.owner;
   const color = PLAYER_COLORS[owner === 0 || owner === 1 ? owner : currentPlayer].clone();
   stickerWorldPos(sticker, _partOrigin);
   stickerWorldNormal(sticker, _partNormal);
+
+  let direction = null;
+  if (attacker) {
+    stickerWorldPos(attacker, _partFrom);
+    _partDir.copy(_partOrigin).sub(_partFrom);
+    _partDir.addScaledVector(_partNormal, -_partDir.dot(_partNormal)); // flatten into the victim's face
+    if (_partDir.lengthSq() > 1e-6) direction = _partDir.normalize();
+  }
+  if (direction) {
+    // Start at the side the attack came from, so it reads as a spray out of the hit.
+    _partOrigin.addScaledVector(direction, -0.2);
+  }
   spawnFlash(_partOrigin, _partNormal);
   spawnBurst(_partOrigin, _partNormal, color, {
-    count: 10,
-    speed: 1.7,
-    gravity: 5.5,
-    life: 0.4,
-    size: 0.11,
+    count: 14,
+    speed: 2.4,
+    gravity: 3.5,
+    life: 0.5,
+    size: 0.14,
+    direction,
+    spread: 0.5,
   });
 }
 
+/** A destroyed shape: a bigger burst of chunks in every direction. */
 function spawnDestroyBurst(sticker) {
   const owner = sticker.userData.owner;
   const color = PLAYER_COLORS[owner === 0 || owner === 1 ? owner : currentPlayer].clone();
@@ -2456,11 +2432,11 @@ function spawnDestroyBurst(sticker) {
   stickerWorldNormal(sticker, _partNormal);
   spawnFlash(_partOrigin, _partNormal);
   spawnBurst(_partOrigin, _partNormal, color, {
-    count: 20,
-    speed: 2.6,
+    count: 26,
+    speed: 2.9,
     gravity: 7.5,
-    life: 0.7,
-    size: 0.15,
+    life: 0.75,
+    size: 0.17,
   });
 }
 
@@ -2571,6 +2547,7 @@ function animateAttacker(attacker, victimPlayer) {
     const pending = [];
     const restZ = token.userData.split ? 0.04 : 0;
     const spinTotal = ATTACK_SPIN_TURNS * Math.PI * 2;
+    let spinEndedAt = null;
 
     function landHits() {
       if (landed) return;
@@ -2589,7 +2566,7 @@ function animateAttacker(attacker, victimPlayer) {
               target.userData.hp === 1 && shapeIsTough(target.userData.shape),
             );
           }
-          spawnHitBurst(target);
+          spawnHitBurst(target, attacker);
         }
       }
       refreshElectric();
@@ -2606,25 +2583,44 @@ function animateAttacker(attacker, victimPlayer) {
         lift = 0.1 * k;
         scale = 1 + 0.12 * k;
         spin = -0.3 * k;
-      } else if (u < ATTACK_HIT) {
-        // Spin, easing in and out, staying lifted and a bit bigger.
-        const k = (u - ATTACK_WINDUP) / (ATTACK_HIT - ATTACK_WINDUP);
-        const e = easeInOut(k);
+      } else if (u < ATTACK_SPIN_END) {
+        // Spin: speeds up, then slows right down to a full stop at the end.
+        const k = (u - ATTACK_WINDUP) / (ATTACK_SPIN_END - ATTACK_WINDUP);
+        const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
         spin = -0.3 + (spinTotal + 0.3) * e;
-        lift = 0.1 + 0.04 * Math.sin(k * Math.PI);
-        scale = 1.12 + 0.1 * Math.sin(k * Math.PI);
-      } else {
-        // The hit: drop back down with a small squash.
-        const k = (u - ATTACK_HIT) / (1 - ATTACK_HIT);
-        const e = easeInOut(k);
+        lift = 0.1 + 0.03 * Math.sin(k * Math.PI);
+        scale = 1.12 + 0.08 * Math.sin(k * Math.PI);
+        if (spinEndedAt === null && k >= 1) spinEndedAt = now - start;
+      } else if (u < ATTACK_HIT) {
+        // Slam: drop straight down, ease-in, with a little squash.
+        const k = (u - ATTACK_SPIN_END) / (ATTACK_HIT - ATTACK_SPIN_END);
         spin = spinTotal;
-        lift = 0.1 * (1 - e);
-        scale = 1.12 - 0.12 * e - 0.06 * Math.sin(k * Math.PI);
+        lift = 0.1 * (1 - k * k);
+        scale = 1.12 - 0.18 * k * k;
+      } else {
+        // Recover: spring back from the squash.
+        const k = (u - ATTACK_HIT) / (1 - ATTACK_HIT);
+        const e = 1 - (1 - k) * (1 - k);
+        spin = spinTotal;
+        lift = 0;
+        scale = 0.94 + 0.06 * e;
       }
+      if (spinEndedAt === null && u >= ATTACK_SPIN_END) spinEndedAt = now - start;
       token.rotation.z = restZ + spin;
       token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2 + lift;
       token.scale.setScalar(scale);
 
+      if (u >= ATTACK_HIT && !landed) {
+        // Note what the token looks like at the moment of the hit.
+        attackTiming.push({
+          spinEndedAt,
+          hitAt: now - start,
+          rotationAtHit: token.rotation.z - restZ - spinTotal,
+          liftAtHit: token.position.z - (SHAPE_LIFT + SHAPE_DEPTH / 2),
+          total: ATTACK_MS,
+        });
+        if (attackTiming.length > 100) attackTiming.shift();
+      }
       if (u >= ATTACK_HIT) landHits();
 
       if (u < 1) {
@@ -2649,6 +2645,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Recent attacks in the order they fired (handy for tests and debugging).
 const attackLog = [];
+const attackTiming = [];
 
 /** Is this still a live Plus/Cross of `player`? */
 function isLiveAttacker(sticker, player) {
@@ -2660,96 +2657,12 @@ function isLiveAttacker(sticker, player) {
   );
 }
 
-const _frameN = new THREE.Vector3();
-const _framePoint = new THREE.Vector3();
-// The battle view must keep every involved square inside this part of the
-// screen (normalized device coordinates): a margin all round, and clear of
-// the offer cards at the bottom.
-const FRAME_X = 0.8;
-const FRAME_Y_MIN = -0.55;
-const FRAME_Y_MAX = 0.8;
-
-/** The attacker's and target squares' centers and corners, floating just off the face. */
-function framePoints(squares) {
-  const points = [];
-  for (const sticker of squares) {
-    const half = STICKER_SIZE / 2;
-    for (const [x, y] of [[0, 0], [-half, -half], [half, -half], [-half, half], [half, half]]) {
-      points.push(sticker.localToWorld(new THREE.Vector3(x, y, SHAPE_LIFT + SHAPE_DEPTH)));
-    }
-  }
-  return points;
-}
-
-/**
- * Where the battle camera should sit to watch `attacker` hit `targets`.
- * It looks along the sum of the distinct face normals involved: one face is
- * seen head-on, two faces meet at the shared edge (~45 degrees), and a
- * corner attack on three faces is seen along the corner diagonal. That also
- * covers hits that wrap onto another face. The distance is the closest one
- * (within the zoom limits) that keeps every involved square on screen. The
- * horizon stays level because only azimuth, elevation and distance are set.
- */
-function battleFraming(attacker, targets, from) {
-  const squares = [attacker, ...targets];
-  // One normal per distinct face.
-  const faceKeys = new Set();
-  const dir = new THREE.Vector3();
-  for (const sticker of squares) {
-    stickerWorldNormal(sticker, _frameN);
-    _frameN.set(Math.round(_frameN.x), Math.round(_frameN.y), Math.round(_frameN.z));
-    const key = _frameN.x + "," + _frameN.y + "," + _frameN.z;
-    if (faceKeys.has(key)) continue;
-    faceKeys.add(key);
-    dir.add(_frameN);
-  }
-  if (dir.lengthSq() < 0.25) {
-    // Faces that cancel out (opposite sides): fall back to the attacker's face.
-    stickerWorldNormal(attacker, dir);
-  }
-  dir.normalize();
-
-  const sign = from.sign;
-  const el = clampNumber(Math.asin(clampNumber(sign * dir.y, -1, 1)), -1.1, 1.1);
-  // Looking straight at a top/bottom face has no clear azimuth: keep the current one.
-  const az = Math.hypot(dir.x, dir.z) < 0.05 ? from.az : Math.atan2(dir.x, dir.z);
-
-  // Find the closest distance where everything fits on screen.
-  const points = framePoints(squares);
-  const view = { az, el, dist: LOOK_MIN_DISTANCE, sign };
-  let fitted = LOOK_MAX_DISTANCE;
-  for (let dist = LOOK_MIN_DISTANCE; dist <= LOOK_MAX_DISTANCE; dist += 0.1) {
-    view.dist = dist;
-    setOrbitState(view);
-    camera.updateMatrixWorld(true);
-    let fits = true;
-    for (const p of points) {
-      _framePoint.copy(p).project(camera);
-      if (
-        Math.abs(_framePoint.x) > FRAME_X ||
-        _framePoint.y < FRAME_Y_MIN ||
-        _framePoint.y > FRAME_Y_MAX
-      ) {
-        fits = false;
-        break;
-      }
-    }
-    if (fits) {
-      fitted = dist;
-      break;
-    }
-  }
-  setOrbitState(from); // the search only borrowed the camera
-  camera.updateMatrixWorld(true);
-  return { az, el, dist: fitted, sign };
-}
-
 /**
  * The opponent's Plus and Cross strike the player who just moved, one at a
- * time: the longest-surviving (earliest placed) first. For each attacker the
- * camera flies to its square, the attack plays out fully (spin, hits,
- * particles, destroys), then a short pause. Afterwards the camera eases back
- * to the player's own view. Input is blocked for the whole phase.
+ * time: the longest-surviving (earliest placed) first. Each attack plays out
+ * fully (spin, hits, particles, destroys) and a short pause follows before the
+ * next one. The camera stays where the player has it. Placing and twisting
+ * are blocked for the whole phase (inputLocked).
  */
 async function runAttackPhase(victimPlayer, attackerPlayer) {
   rebuildBelts();
@@ -2761,39 +2674,24 @@ async function runAttackPhase(victimPlayer, attackerPlayer) {
     return;
   }
 
-  const home = getOrbitState();
-  battleActive = true;
-  stopLookSpin();
-  lookDragging = false;
-  let moved = false;
-  try {
-    for (const attacker of queue) {
-      // Skip anyone destroyed (or changed) earlier in this phase.
-      if (!isLiveAttacker(attacker, attackerPlayer)) continue;
-      const targets = attackTargetsFor(attacker).filter(
-        (s) => s.userData.owner === victimPlayer,
-      );
-      // An attacker with nothing in range has no fight to show.
-      if (targets.length === 0) continue;
+  for (const attacker of queue) {
+    // Skip anyone destroyed (or changed) earlier in this phase.
+    if (!isLiveAttacker(attacker, attackerPlayer)) continue;
+    const targets = attackTargetsFor(attacker).filter((s) => s.userData.owner === victimPlayer);
+    // An attacker with nothing in range has no fight to show.
+    if (targets.length === 0) continue;
 
-      await flyCameraTo(battleFraming(attacker, targets, getOrbitState()), BATTLE_CAM_MS);
-      moved = true;
-      attackLog.push({
-        placedAt: attacker.userData.placedAt,
-        shape: attacker.userData.shape,
-        face: attacker.userData.face,
-        row: attacker.userData.row,
-        col: attacker.userData.col,
-        cam: camera.position.toArray(),
-        t: performance.now(),
-      });
-      if (attackLog.length > 200) attackLog.shift();
-      await animateAttacker(attacker, victimPlayer);
-      await delay(ATTACK_PAUSE_MS);
-    }
-    if (moved) await flyCameraTo(home, BATTLE_CAM_MS);
-  } finally {
-    battleActive = false;
+    attackLog.push({
+      placedAt: attacker.userData.placedAt,
+      shape: attacker.userData.shape,
+      face: attacker.userData.face,
+      row: attacker.userData.row,
+      col: attacker.userData.col,
+      t: performance.now(),
+    });
+    if (attackLog.length > 200) attackLog.shift();
+    await animateAttacker(attacker, victimPlayer);
+    await delay(ATTACK_PAUSE_MS);
   }
   rebuildBelts();
   refreshElectric();
@@ -2887,7 +2785,7 @@ function computeTwist(cubie, normal, dragX, dragY) {
     axis,
     cubies,
     screenDir: best.unit.clone().multiplyScalar(sign),
-    radPerPx: Math.PI / 2 / (Math.max(best.cellPx, 20) * TWIST_STIFFNESS),
+    radPerPx: (Math.PI / 2 / (Math.max(best.cellPx, 20) * TWIST_STIFFNESS)) * sensitivity,
   };
 }
 
@@ -3100,7 +2998,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
     }
     // Start a two-finger look if we now have two tracked touches.
     const ids = [...pointerPos.keys()];
-    if (ids.length >= 2 && lookGesture === null && !battleActive) {
+    if (ids.length >= 2 && lookGesture === null) {
       const a = pointerPos.get(ids[0]);
       const b = pointerPos.get(ids[1]);
       lookGesture = {
@@ -3111,14 +3009,12 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
         lastDist: Math.hypot(a.x - b.x, a.y - b.y),
       };
       lookDragging = true;
-      stopLookSpin();
     }
     return;
   }
 
   // Right-drag: free look. Middle-drag: dolly / zoom.
   if (event.button === 2 || event.button === 1) {
-    if (battleActive) return;
     if (inputLocked && event.button === 1) return;
     renderer.domElement.setPointerCapture(event.pointerId);
     lookGesture = {
@@ -3128,7 +3024,6 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
       lastY: event.clientY,
     };
     lookDragging = true;
-    stopLookSpin();
     return;
   }
 
@@ -3163,9 +3058,8 @@ renderer.domElement.addEventListener("pointermove", (event) => {
       const dy = event.clientY - lookGesture.lastY;
       lookGesture.lastX = event.clientX;
       lookGesture.lastY = event.clientY;
-      const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
       // Grab-and-turn: the cube follows the mouse.
-      orbitCameraBy(dx * perPixel, dy * perPixel);
+      lookByPixels(dx, dy);
       return;
     }
     if (lookGesture.type === "dolly" && event.pointerId === lookGesture.pointerIds[0]) {
@@ -3183,11 +3077,7 @@ renderer.domElement.addEventListener("pointermove", (event) => {
       const midX = (a.x + b.x) / 2;
       const midY = (a.y + b.y) / 2;
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
-      orbitCameraBy(
-        (midX - lookGesture.lastMidX) * perPixel,
-        (midY - lookGesture.lastMidY) * perPixel,
-      );
+      lookByPixels(midX - lookGesture.lastMidX, midY - lookGesture.lastMidY);
       if (lookGesture.lastDist > 1 && dist > 1) {
         zoomCameraBy(lookGesture.lastDist / dist);
       }
@@ -3296,7 +3186,6 @@ function animate() {
   starGroup.rotation.y = time * 0.004;
   starGroup.rotation.x = time * 0.0015;
 
-  updateLookDamping();
   updateTwist(performance.now());
   updateShapeBobs(time);
   updateElectricFx(time);
@@ -3378,35 +3267,42 @@ if (new URLSearchParams(location.search).has("test")) {
       return electricGroup;
     },
     boltPolyline,
-    battleFraming,
-    setOrbitState,
     cleanBoltPath,
     boltConsts: { core: BOLT_CORE_RADIUS, outline: BOLT_OUTLINE_RADIUS, glow: BOLT_GLOW_RADIUS },
-    get battleActive() {
-      return battleActive;
-    },
     get attackLog() {
       return attackLog;
     },
-    getOrbitState,
-    ATTACK: { ATTACK_MS, ATTACK_PAUSE_MS, BATTLE_CAM_MS, ATTACK_SPIN_TURNS },
+    lookState() {
+      return { az: lookAzimuth, el: lookElevation, dist: lookDistance };
+    },
+    ATTACK: { ATTACK_MS, ATTACK_PAUSE_MS, ATTACK_SPIN_TURNS },
+    get attackTiming() {
+      return attackTiming;
+    },
+    get sensitivity() {
+      return sensitivity;
+    },
+    setSensitivity(value) {
+      setSensitivity(value);
+    },
     orbitCameraBy,
     zoomCameraBy,
     lookTarget,
     stopLook() {
-      stopLookSpin();
       lookDragging = false;
     },
     resetCamera() {
       resetLook();
     },
-    get lookUpSign() {
-      return lookUpSign;
-    },
     cameraRoll() {
       // The camera's right-axis Y component is 0 when the horizon is level.
       const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
       return right.y;
+    },
+    particleStates() {
+      return particlePool
+        .filter((part) => part.active)
+        .map((part) => ({ pos: part.mesh.position.toArray(), vel: part.vel.toArray(), flash: part.gravity === 0 }));
     },
     activeParticles() {
       let n = 0;
