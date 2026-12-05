@@ -1,5 +1,5 @@
-// Tic Tac Toe ^2 — v0.1 step 2
-// A monochrome Rubik's cube you can spin, zoom, and click to mark. No turns or win check yet.
+// Tic Tac Toe ^2 — v0.1 step 3
+// A monochrome Rubik's cube with two players, a shape card, and placing. No win check yet.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -24,15 +24,29 @@ const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.004;
 const CUBE_GLOW_COLOR = new THREE.Color(0xd4d8de);
 // Classic black plastic cube body.
 const BODY_COLOR = new THREE.Color(0x111111);
-// One mark color for now. A strong magenta so it stays clear on light gray.
-// A second player color will come later.
-const MARK_COLOR = new THREE.Color(0xff3355);
+// Player 1 is red, Player 2 is a clear blue that still reads on gray stickers.
+const PLAYER_COLORS = [new THREE.Color(0xff3355), new THREE.Color(0x2f7bff)];
+const PLAYER_COLOR_CSS = ["#ff3355", "#2f7bff"];
 const HOVER_MIX = 0.45; // how far hover blends the color toward white
 const STICKER_EMISSIVE = 0.26; // subtle glow on unmarked tiles
-const MARK_EMISSIVE = 0.45; // marks glow a little more so they pop
+const MARK_EMISSIVE = 0.45; // owned stickers glow a little more so they pop
 const HOVER_EMISSIVE_BOOST = 0.12;
 const CLICK_MAX_MOVE = 5; // pixels: more than this is a drag, not a click
 const WHITE = new THREE.Color(0xffffff);
+
+// Every shape in the game is described here. To add a new shape later, put
+// its info in SHAPES and add its id to OFFERED — the card row builds itself.
+const SHAPES = {
+  circle: {
+    id: "circle",
+    name: "Circle",
+    tags: ["Tough"],
+    ability: "Can survive one hit",
+  },
+};
+
+// Which shapes are offered this game (ids from SHAPES). Right now, just Circle.
+const OFFERED = ["circle"];
 
 // Cap the sharpness so bloom stays affordable on older laptops (like a 2017 MacBook).
 const MAX_PIXEL_RATIO = 1.5;
@@ -222,7 +236,7 @@ const camera = new THREE.PerspectiveCamera(
   200, // far enough to see the star shell
 );
 // Start at a 3/4 view so you can see three faces at once.
-camera.position.set(4.2, 3.2, 5.0);
+camera.position.set(5.9, 4.5, 7.05);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
@@ -452,7 +466,7 @@ function addSticker(cubie, face, i, j, k) {
   // changing all the others. They still share the same rounded-rect texture.
   const sticker = new THREE.Mesh(stickerGeometry, stickerMaterial.clone());
   const { row, col } = faceRowCol(face, i, j, k);
-  sticker.userData = { face, row, col, marked: false };
+  sticker.userData = { face, row, col, owner: null, shape: null };
   stickers.push(sticker);
 
   // Place the plane on the outward face, then rotate it so it looks outward
@@ -503,19 +517,179 @@ function faceRowCol(face, i, j, k) {
 }
 
 // --- Resize -----------------------------------------------------------------
+/**
+ * Shift the 3D view up just enough that the cube sits fully above the card
+ * hand, with a small gap. fullWidth/fullHeight match the canvas, so the
+ * field of view does not zoom in — only the center of the view moves.
+ */
+function applyViewOffset() {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  // Measure the cube with a normal (unshifted) frustum first.
+  camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+
+  const canvasRect = renderer.domElement.getBoundingClientRect();
+  const handTop = handEl.getBoundingClientRect().top;
+  const box = new THREE.Box3().setFromObject(cubeGroup);
+  const corner = new THREE.Vector3();
+  let cubeTop = Infinity;
+  let cubeBottom = -Infinity;
+  for (const x of [box.min.x, box.max.x]) {
+    for (const y of [box.min.y, box.max.y]) {
+      for (const z of [box.min.z, box.max.z]) {
+        corner.set(x, y, z).project(camera);
+        const screenY = (-corner.y * 0.5 + 0.5) * canvasRect.height + canvasRect.top;
+        if (screenY < cubeTop) cubeTop = screenY;
+        if (screenY > cubeBottom) cubeBottom = screenY;
+      }
+    }
+  }
+
+  const gap = 24;
+  const shift = Math.max(0, Math.ceil(cubeBottom - (handTop - gap)));
+  // Leave a little margin at the top so the cube (and the sun) stay on screen.
+  const maxShift = Math.max(0, Math.floor(cubeTop - 16));
+  camera.setViewOffset(width, height, 0, Math.min(shift, maxShift), width, height);
+  camera.updateProjectionMatrix();
+}
+
 function onResize() {
   const width = window.innerWidth;
   const height = window.innerHeight;
   const pixelRatio = Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO);
   camera.aspect = width / height;
-  camera.updateProjectionMatrix();
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(width, height);
   composer.setPixelRatio(pixelRatio);
   composer.setSize(width, height);
+  applyViewOffset();
 }
 
 window.addEventListener("resize", onResize);
+
+// --- Players, cards, and placing --------------------------------------------
+// currentPlayer is 0 for Player 1, 1 for Player 2.
+let currentPlayer = 0;
+// The id of the shape card that is selected, or null if none is selected.
+let selectedShapeId = null;
+
+const turnLabel = document.getElementById("turn");
+const handEl = document.getElementById("hand");
+
+/** A 2.5D circle: a disc with a little thickness, shared by every Circle piece. */
+function makeCircleGeometry() {
+  const outline = new THREE.Shape();
+  outline.absarc(0, 0, 0.27, 0, Math.PI * 2, false);
+  const geometry = new THREE.ExtrudeGeometry(outline, {
+    depth: 0.07,
+    bevelEnabled: true,
+    bevelThickness: 0.016,
+    bevelSize: 0.016,
+    bevelSegments: 2,
+    steps: 1,
+    curveSegments: 24,
+  });
+  return geometry;
+}
+
+const circleGeometry = makeCircleGeometry();
+
+/** Update the turn label and the selected-card glow to the current player. */
+function updateTurnUi() {
+  turnLabel.textContent = "Player " + (currentPlayer + 1) + "'s turn";
+  turnLabel.style.color = PLAYER_COLOR_CSS[currentPlayer];
+  document.documentElement.style.setProperty(
+    "--player-color",
+    PLAYER_COLOR_CSS[currentPlayer],
+  );
+}
+
+/**
+ * Build the card row from OFFERED and SHAPES. Click a card to select it;
+ * click it again to deselect. More shapes later just means more cards here.
+ */
+function renderHand() {
+  handEl.replaceChildren();
+  for (const id of OFFERED) {
+    const shape = SHAPES[id];
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "shape-card";
+    card.dataset.shapeId = shape.id;
+    if (selectedShapeId === shape.id) {
+      card.classList.add("is-selected");
+    }
+
+    const icon = document.createElement("span");
+    icon.className = "shape-card-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML =
+      '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="14" /></svg>';
+
+    const name = document.createElement("span");
+    name.className = "shape-card-name";
+    name.textContent = shape.name;
+
+    const tags = document.createElement("span");
+    tags.className = "shape-card-tags";
+    for (const tagName of shape.tags) {
+      const chip = document.createElement("span");
+      chip.className = "tag";
+      chip.textContent = tagName;
+      tags.appendChild(chip);
+    }
+
+    const ability = document.createElement("span");
+    ability.className = "shape-card-ability";
+    ability.textContent = shape.ability;
+
+    card.append(icon, name, tags, ability);
+    card.addEventListener("click", () => {
+      selectedShapeId = selectedShapeId === shape.id ? null : shape.id;
+      renderHand();
+    });
+    handEl.appendChild(card);
+  }
+}
+
+/**
+ * Put a shape token on a sticker, facing outward. The mesh is a child of the
+ * sticker, so if the cube (or this cubie) rotates later, the shape goes with it.
+ */
+function placeShape(sticker, shapeId, player) {
+  sticker.userData.owner = player;
+  sticker.userData.shape = shapeId;
+  paintSticker(sticker, hoveredSticker === sticker);
+
+  if (shapeId === "circle") {
+    const material = new THREE.MeshPhysicalMaterial({
+      roughness: 0.32,
+      metalness: 0.08,
+      clearcoat: 0.4,
+      clearcoatRoughness: 0.2,
+      emissiveIntensity: 0.5,
+    });
+    material.color.copy(PLAYER_COLORS[player]);
+    material.emissive.copy(PLAYER_COLORS[player]);
+    const mesh = new THREE.Mesh(circleGeometry, material);
+    // A little off the sticker, along the sticker's outward +Z.
+    mesh.position.z = 0.035;
+    sticker.add(mesh);
+  }
+}
+
+function endTurn() {
+  selectedShapeId = null;
+  currentPlayer = 1 - currentPlayer;
+  renderHand();
+  updateTurnUi();
+}
+
+updateTurnUi();
+renderHand();
+applyViewOffset();
+requestAnimationFrame(applyViewOffset);
 
 // --- Hover and click --------------------------------------------------------
 // Raycasting: we shoot a math "ray" from the camera through the mouse
@@ -541,15 +715,17 @@ function stickerAtPointer(event) {
 }
 
 /**
- * Paint a sticker its current color: mark color if it is marked, otherwise
- * the light-gray cube color. If it is hovered, blend a little toward white
- * and bump the glow so the hover is easy to see.
+ * Paint a sticker its current color: the owner's color if a shape is on it,
+ * otherwise the light-gray cube color. If it is hovered, blend a little
+ * toward white and bump the glow so the hover is easy to see.
  */
 function paintSticker(sticker, hovered) {
-  const base = sticker.userData.marked ? MARK_COLOR : CUBE_GLOW_COLOR;
+  const owner = sticker.userData.owner;
+  const owned = owner === 0 || owner === 1;
+  const base = owned ? PLAYER_COLORS[owner] : CUBE_GLOW_COLOR;
   sticker.material.color.copy(base);
   sticker.material.emissive.copy(base);
-  let glow = sticker.userData.marked ? MARK_EMISSIVE : STICKER_EMISSIVE;
+  let glow = owned ? MARK_EMISSIVE : STICKER_EMISSIVE;
   if (hovered) {
     sticker.material.color.lerp(WHITE, HOVER_MIX);
     sticker.material.emissive.lerp(WHITE, HOVER_MIX);
@@ -584,19 +760,27 @@ renderer.domElement.addEventListener("pointerup", (event) => {
   pointerDownPos = null;
 
   // If the pointer traveled more than a few pixels, the player was spinning
-  // the cube with OrbitControls — do not mark a square.
+  // the cube with OrbitControls — do not place a shape.
   if (moved >= CLICK_MAX_MOVE) return;
 
+  // No card selected: look around only. Hover still works.
+  if (selectedShapeId === null) return;
+
   const sticker = stickerAtPointer(event);
-  if (!sticker || sticker.userData.marked) return;
-  sticker.userData.marked = true;
-  paintSticker(sticker, hoveredSticker === sticker);
+  // Occupied squares cannot be placed on.
+  if (!sticker || sticker.userData.owner !== null) return;
+
+  placeShape(sticker, selectedShapeId, currentPlayer);
+  endTurn();
 });
 
 renderer.domElement.addEventListener("pointerleave", () => {
   pointerDownPos = null;
   setHovered(null);
 });
+
+
+
 
 
 
