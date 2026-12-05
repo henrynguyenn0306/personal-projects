@@ -1,0 +1,44 @@
+/* Full-window canvas: the 3D view fills the page with no scrollbars. */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0d0e14;
+  font-family: system-ui, -apple-system, sans-serif;
+  color: #f2f2f5;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Small title overlay in the corner so it never covers the cube. */
+#hud {
+  position: absolute;
+  top: 16px;
+  left: 20px;
+  pointer-events: none;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
+
+#hud h1 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+#hud p {
+  margin: 4px 0 0;
+  font-size: 0.9rem;
+  opacity: 0.75;
+}
