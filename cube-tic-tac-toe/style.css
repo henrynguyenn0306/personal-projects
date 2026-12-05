@@ -192,6 +192,14 @@ canvas {
   font-weight: 700;
   color: #ffffff;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+  /* The name shows only while hovering the shape, together with tags and ability. */
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.shape-card:hover .shape-card-name,
+.shape-card:focus-visible .shape-card-name {
+  opacity: 1;
 }
 
 /* While a shape is selected the offers hide; a round X sits where the ring was. */

@@ -61,7 +61,7 @@ const LOOK_MAX_DISTANCE = 16;
 const LOOK_DAMPING = 0.08; // leftover spin after a flick, like the old orbit feel
 
 // 2.5D token size: a short, chunky piece standing just off the sticker.
-const SHAPE_FOOTPRINT = 0.54; // overall width of a plus/cross/ring
+const SHAPE_FOOTPRINT = 0.54; // overall width of a plus/cross/disc
 const SHAPE_DEPTH = 0.14;
 const SHAPE_LIFT = 0.036; // gap between the sticker and the token's back
 const SHAPE_OUTLINE = 0.026; // black cartoon outline thickness
@@ -569,6 +569,7 @@ let lookUpSign = 1;
 let lookSpinYaw = 0;
 let lookSpinPitch = 0;
 let lookDragging = false;
+let battleActive = false; // true while the battle camera runs (input is blocked)
 
 const clampNumber = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -679,6 +680,58 @@ function stopLookSpin() {
   lookSpinPitch = 0;
 }
 
+// --- Battle camera ------------------------------------------------------------
+// The camera is described by azimuth (around the up axis), elevation (above
+// the horizon) and distance. Easing those three keeps the horizon level the
+// whole way, so a fly-to can never leave a sideways roll.
+
+function getOrbitState() {
+  _lookEye.copy(camera.position).sub(lookTarget);
+  const dist = Math.max(1e-6, _lookEye.length());
+  return {
+    az: Math.atan2(_lookEye.x, _lookEye.z),
+    el: Math.asin(clampNumber((lookUpSign * _lookEye.y) / dist, -1, 1)),
+    dist,
+    sign: lookUpSign,
+  };
+}
+
+function setOrbitState(state) {
+  const c = Math.cos(state.el);
+  lookUpSign = state.sign;
+  camera.position.set(
+    lookTarget.x + state.dist * c * Math.sin(state.az),
+    lookTarget.y + state.dist * state.sign * Math.sin(state.el),
+    lookTarget.z + state.dist * c * Math.cos(state.az),
+  );
+  applyCameraPose();
+}
+
+/** Ease the camera to `target` (an orbit state) with a smooth in-out curve. */
+function flyCameraTo(target, ms) {
+  return new Promise((resolve) => {
+    stopLookSpin();
+    const from = getOrbitState();
+    // Take the short way around.
+    let dAz = target.az - from.az;
+    dAz = ((((dAz + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
+    const start = performance.now();
+    function frame(now) {
+      const u = Math.min(1, (now - start) / ms);
+      const e = u * u * (3 - 2 * u);
+      setOrbitState({
+        az: from.az + dAz * e,
+        el: from.el + (target.el - from.el) * e,
+        dist: from.dist + (target.dist - from.dist) * e,
+        sign: from.sign,
+      });
+      if (u < 1) requestAnimationFrame(frame);
+      else resolve();
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
 // Right-drag looks around, so stop the browser's context menu on the canvas.
 renderer.domElement.addEventListener("contextmenu", (event) => {
   event.preventDefault();
@@ -710,6 +763,7 @@ window.addEventListener(
     if (event.target !== renderer.domElement) return;
     event.preventDefault();
     event.stopPropagation();
+    if (battleActive) return; // the battle camera is in control
 
     const delta = wheelPixels(event);
     if (event.ctrlKey) {
@@ -721,7 +775,9 @@ window.addEventListener(
       const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
       const dx = clampNumber(delta.x, -WHEEL_ORBIT_MAX_PX, WHEEL_ORBIT_MAX_PX);
       const dy = clampNumber(delta.y, -WHEEL_ORBIT_MAX_PX, WHEEL_ORBIT_MAX_PX);
-      orbitCameraBy(dx * perPixel, dy * perPixel);
+      // With natural scrolling, fingers moving right send a negative deltaX,
+      // so negate to match the mouse: the cube follows your fingers.
+      orbitCameraBy(-dx * perPixel, -dy * perPixel);
     }
   },
   { capture: true, passive: false },
@@ -978,17 +1034,13 @@ function paintOfferedShape(ctx, size, shapeId, fillCss) {
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     if (shapeId === "circle") {
-      const radius = size * 0.28;
-      const ring = size * 0.16;
+      // A solid filled disc.
       ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.arc(cx, cy, size * 0.32, 0, Math.PI * 2);
+      ctx.fillStyle = layer.fill;
       ctx.strokeStyle = layer.line;
-      ctx.lineWidth = ring + layer.width * 1.15;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.strokeStyle = layer.fill;
-      ctx.lineWidth = ring;
+      ctx.lineWidth = layer.width;
+      ctx.fill();
       ctx.stroke();
     } else {
       ctx.save();
@@ -1185,7 +1237,7 @@ function buildHand() {
 
     card.setAttribute("aria-label", shape.name);
 
-    // Tags + ability sit above the ring and fade in on hover.
+    // Tags + ability sit above the shape and fade in on hover.
     const meta = document.createElement("div");
     meta.className = "shape-card-meta";
 
@@ -1203,7 +1255,7 @@ function buildHand() {
 
     const preview = makeOfferedPreview(shape.id, currentPlayer);
 
-    // The name stays visible under the ring.
+    // The name is hidden until the card is hovered (see style.css).
     const name = document.createElement("span");
     name.className = "shape-card-name";
     name.textContent = shape.name;
@@ -1271,12 +1323,10 @@ async function renderHand(tintSwap = null) {
 // Shared geometries, cloned materials per token. Unlit, with a darker side
 // band and a slightly larger black hull for the cartoon outline.
 
-function makeAnnulusShape(outer, inner) {
+/** A solid filled disc (no hole). */
+function makeDiscShape(radius) {
   const shape = new THREE.Shape();
-  shape.absarc(0, 0, outer, 0, Math.PI * 2, false);
-  const hole = new THREE.Path();
-  hole.absarc(0, 0, inner, 0, Math.PI * 2, true);
-  shape.holes.push(hole);
+  shape.absarc(0, 0, radius, 0, Math.PI * 2, false);
   return shape;
 }
 
@@ -1313,23 +1363,14 @@ function makeExtrude(shape2d, depth) {
 }
 
 const TOKEN_GEOM = {
-  circle: makeExtrude(
-    makeAnnulusShape(SHAPE_FOOTPRINT * 0.5, SHAPE_FOOTPRINT * 0.22),
-    SHAPE_DEPTH,
-  ),
+  circle: makeExtrude(makeDiscShape(SHAPE_FOOTPRINT * 0.5), SHAPE_DEPTH),
   plus: makeExtrude(makePlusShape(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT * 0.32), SHAPE_DEPTH),
 };
 // Cross is the plus, turned 45° in the sticker plane.
 TOKEN_GEOM.cross = TOKEN_GEOM.plus;
 
 const TOKEN_OUTLINE_GEOM = {
-  circle: makeExtrude(
-    makeAnnulusShape(
-      SHAPE_FOOTPRINT * 0.5 + SHAPE_OUTLINE,
-      Math.max(0.04, SHAPE_FOOTPRINT * 0.22 - SHAPE_OUTLINE),
-    ),
-    SHAPE_DEPTH + SHAPE_OUTLINE * 1.4,
-  ),
+  circle: makeExtrude(makeDiscShape(SHAPE_FOOTPRINT * 0.5 + SHAPE_OUTLINE), SHAPE_DEPTH + SHAPE_OUTLINE * 1.4),
   plus: makeExtrude(
     makePlusShape(SHAPE_FOOTPRINT + SHAPE_OUTLINE * 2, SHAPE_FOOTPRINT * 0.32 + SHAPE_OUTLINE * 2),
     SHAPE_DEPTH + SHAPE_OUTLINE * 1.4,
@@ -1406,7 +1447,7 @@ function makeShapeToken(shapeId, player, opacity = 1) {
   // A flat, bright cap sits on the front so the player's color pops.
   const capShape =
     shapeId === "circle"
-      ? makeAnnulusShape(SHAPE_FOOTPRINT * 0.5, SHAPE_FOOTPRINT * 0.22)
+      ? makeDiscShape(SHAPE_FOOTPRINT * 0.5)
       : makePlusShape(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT * 0.32);
   const cap = new THREE.Mesh(makeCapGeometry(capShape), makeTopMaterial(color, opacity));
   cap.position.z = SHAPE_DEPTH / 2 + 0.001;
@@ -1550,8 +1591,11 @@ function updateGhost() {
  * of the sticker, so if the cube (or this cubie) rotates later, the shape
  * goes with it.
  */
+let placeCounter = 0; // grows with every placement; lower = survived longer
+
 function placeShape(sticker, shapeId, player) {
   sticker.userData.owner = player;
+  sticker.userData.placedAt = ++placeCounter;
   sticker.userData.shape = shapeId;
   sticker.userData.hp = SHAPES[shapeId].hp;
   paintSticker(sticker, hoveredSticker === sticker);
@@ -1574,6 +1618,7 @@ function clearStickerMark(sticker) {
   sticker.userData.owner = null;
   sticker.userData.shape = null;
   sticker.userData.hp = 0;
+  sticker.userData.placedAt = 0;
   paintSticker(sticker, hoveredSticker === sticker);
 }
 
@@ -1994,22 +2039,43 @@ function refreshElectric() {
   rebuildElectricMeshes();
 }
 
-const _boltMats = [
-  new THREE.MeshBasicMaterial({
-    color: PLAYER_COLORS[0],
-    toneMapped: false,
-    transparent: true,
-    opacity: 0.95,
-    depthWrite: false,
-  }),
-  new THREE.MeshBasicMaterial({
-    color: PLAYER_COLORS[1],
-    toneMapped: false,
-    transparent: true,
-    opacity: 0.95,
-    depthWrite: false,
-  }),
-];
+// Each bolt is three stacked tubes: a soft wide glow in the player's color,
+// a black cartoon outline, and a bright core. Real geometry (not 1px lines),
+// so the thickness is the same on every screen.
+const BOLT_CORE_RADIUS = 0.048;
+const BOLT_OUTLINE_RADIUS = 0.068;
+const BOLT_GLOW_RADIUS = 0.15;
+const BOLT_LIFT = SHAPE_LIFT + SHAPE_DEPTH + 0.08; // how far the bolt floats off the face
+const BOLT_ZIG = 0.05; // sideways wiggle of the zig-zag
+const BOLT_RADIAL = 6;
+
+const _boltCoreMats = PLAYER_COLORS.map(
+  (color) =>
+    new THREE.MeshBasicMaterial({
+      color: color.clone().lerp(new THREE.Color(0xffffff), 0.6),
+      toneMapped: false,
+      transparent: true,
+      opacity: 1,
+      depthWrite: false,
+    }),
+);
+const _boltGlowMats = PLAYER_COLORS.map(
+  (color) =>
+    new THREE.MeshBasicMaterial({
+      color: color.clone(),
+      toneMapped: false,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+    }),
+);
+const _boltOutlineMat = new THREE.MeshBasicMaterial({
+  color: BODY_COLOR,
+  toneMapped: false,
+  transparent: true,
+  opacity: 0.92,
+  depthWrite: false,
+});
 
 function clearElectricMeshes() {
   while (electricGroup.children.length) {
@@ -2019,106 +2085,143 @@ function clearElectricMeshes() {
   }
 }
 
+/** A point floating just off a sticker's face. */
 function boltPoint(sticker, target) {
   stickerWorldPos(sticker, target);
   stickerWorldNormal(sticker, _tmpN);
-  return target.addScaledVector(_tmpN, SHAPE_LIFT + SHAPE_DEPTH + 0.08);
+  return target.addScaledVector(_tmpN, BOLT_LIFT);
 }
 
-function makeZigZagGeometry(start, end, mid, width, phase) {
+/**
+ * If a and b sit on different faces, the point on their shared cube edge that
+ * the bolt should bend through (floating the same height above both faces).
+ * Returns null when they share a face.
+ */
+function boltEdgePoint(a, b) {
+  const na = stickerWorldNormal(a, new THREE.Vector3());
+  const nb = stickerWorldNormal(b, new THREE.Vector3());
+  if (Math.abs(na.dot(nb)) > 0.85) return null;
+  const pa = stickerWorldPos(a, new THREE.Vector3());
+  const pb = stickerWorldPos(b, new THREE.Vector3());
+  const mid = pa.clone().add(pb).multiplyScalar(0.5);
+  // Project the midpoint onto both face planes: that lands on the shared edge.
+  const edge = mid
+    .clone()
+    .addScaledVector(na, na.dot(pa.clone().sub(mid)))
+    .addScaledVector(nb, nb.dot(pb.clone().sub(mid)));
+  // Float it off both faces by the same lift as the bolt ends.
+  return edge.addScaledVector(na, BOLT_LIFT).addScaledVector(nb, BOLT_LIFT);
+}
+
+/** Zig-zag points from `from` to `to`, wiggling sideways within the face (normal `up`). */
+function zigZagSegment(out, from, to, up, phase, skipFirst) {
+  const dir = to.clone().sub(from);
+  const length = dir.length();
+  if (length < 1e-6) return;
+  dir.divideScalar(length);
+  const side = dir.clone().cross(up).normalize();
+  const steps = Math.max(4, Math.round(length / 0.11));
+  for (let s = skipFirst ? 1 : 0; s <= steps; s++) {
+    const k = s / steps;
+    const p = from.clone().lerp(to, k);
+    // Wiggle fades to nothing at both ends, so joints stay clean.
+    const wave = Math.sin((k * length * 9 + phase) * 1.0) * Math.sin(k * Math.PI);
+    p.addScaledVector(side, wave * BOLT_ZIG);
+    out.push(p);
+  }
+}
+
+/** The full bolt path between two neighboring marks, bending over a shared edge. */
+function boltPolyline(a, b, phase) {
+  const pa = boltPoint(a, new THREE.Vector3());
+  const pb = boltPoint(b, new THREE.Vector3());
+  const edge = boltEdgePoint(a, b);
+  const na = stickerWorldNormal(a, new THREE.Vector3());
+  const nb = stickerWorldNormal(b, new THREE.Vector3());
   const points = [];
-  const path = mid ? [start, mid, end] : [start, end];
-  const segs = mid ? 8 : 6;
-  // Build a polyline, then a thin rectangular ribbon along it.
-  const line = [];
-  for (let i = 0; i < path.length - 1; i++) {
-    const a = path[i];
-    const b = path[i + 1];
-    const steps = segs;
-    for (let s = 0; s < steps; s++) {
-      const t = s / steps;
-      const p = a.clone().lerp(b, t);
-      const dir = b.clone().sub(a);
-      if (dir.lengthSq() < 1e-8) continue;
-      dir.normalize();
-      // A sideways zig-zag, plus a little outward so it sits off the cube.
-      const side = _tmpC.copy(dir).cross(_tmpN.set(0, 1, 0));
-      if (side.lengthSq() < 1e-6) side.crossVectors(dir, _tmpD.set(1, 0, 0));
-      side.normalize();
-      const zig = Math.sin((t + i + phase) * Math.PI * 4) * 0.045;
-      p.addScaledVector(side, zig);
-      line.push(p);
+  if (edge) {
+    zigZagSegment(points, pa, edge, na, phase, false);
+    zigZagSegment(points, edge, pb, nb, phase + 1.7, true);
+  } else {
+    zigZagSegment(points, pa, pb, na, phase, false);
+  }
+  return points;
+}
+
+/** A round tube along a polyline (parallel-transported frames, so no twisting). */
+function polylineTube(points, radius) {
+  const n = points.length;
+  if (n < 2) return new THREE.BufferGeometry();
+  const positions = [];
+  const indices = [];
+  const tangents = [];
+  for (let i = 0; i < n; i++) {
+    const prev = points[Math.max(0, i - 1)];
+    const next = points[Math.min(n - 1, i + 1)];
+    tangents.push(next.clone().sub(prev).normalize());
+  }
+  let normal = new THREE.Vector3(0, 1, 0);
+  if (Math.abs(tangents[0].dot(normal)) > 0.9) normal.set(1, 0, 0);
+  normal = normal.sub(tangents[0].clone().multiplyScalar(normal.dot(tangents[0]))).normalize();
+  for (let i = 0; i < n; i++) {
+    const tan = tangents[i];
+    normal.sub(tan.clone().multiplyScalar(normal.dot(tan)));
+    if (normal.lengthSq() < 1e-8) normal.set(0, 1, 0).cross(tan);
+    normal.normalize();
+    const binormal = tan.clone().cross(normal);
+    for (let r = 0; r < BOLT_RADIAL; r++) {
+      const angle = (r / BOLT_RADIAL) * Math.PI * 2;
+      const c = Math.cos(angle) * radius;
+      const s = Math.sin(angle) * radius;
+      positions.push(
+        points[i].x + normal.x * c + binormal.x * s,
+        points[i].y + normal.y * c + binormal.y * s,
+        points[i].z + normal.z * c + binormal.z * s,
+      );
     }
   }
-  line.push(end.clone());
-  return lineToRibbon(line, width);
-}
-
-function lineToRibbon(line, width) {
-  if (line.length < 2) return new THREE.BufferGeometry();
-  const positions = [];
-  const half = width / 2;
-  for (let i = 0; i < line.length; i++) {
-    const prev = line[Math.max(0, i - 1)];
-    const next = line[Math.min(line.length - 1, i + 1)];
-    const dir = next.clone().sub(prev);
-    if (dir.lengthSq() < 1e-8) dir.set(0, 1, 0);
-    dir.normalize();
-    const side = _tmpC.copy(dir).cross(_tmpD.copy(line[i]).normalize());
-    if (side.lengthSq() < 1e-6) side.crossVectors(dir, new THREE.Vector3(0, 1, 0));
-    side.normalize().multiplyScalar(half);
-    const a = line[i].clone().add(side);
-    const b = line[i].clone().sub(side);
-    positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
-  }
-  const indices = [];
-  for (let i = 0; i < line.length - 1; i++) {
-    const i0 = i * 2;
-    indices.push(i0, i0 + 1, i0 + 2, i0 + 1, i0 + 3, i0 + 2);
+  for (let i = 0; i < n - 1; i++) {
+    for (let r = 0; r < BOLT_RADIAL; r++) {
+      const r2 = (r + 1) % BOLT_RADIAL;
+      const a = i * BOLT_RADIAL + r;
+      const b = i * BOLT_RADIAL + r2;
+      const c = (i + 1) * BOLT_RADIAL + r;
+      const d = (i + 1) * BOLT_RADIAL + r2;
+      indices.push(a, c, b, b, c, d);
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
   return geo;
-}
-
-function sharedEdgeBend(a, b) {
-  // If the two stickers sit on different faces, bend the bolt at the cube edge
-  // so it doesn't cut through the cube.
-  const na = stickerWorldNormal(a, new THREE.Vector3());
-  const nb = stickerWorldNormal(b, new THREE.Vector3());
-  if (na.dot(nb) > 0.85) return null;
-  const pa = stickerWorldPos(a, new THREE.Vector3());
-  const pb = stickerWorldPos(b, new THREE.Vector3());
-  const mid = pa.clone().add(pb).multiplyScalar(0.5);
-  mid.add(na).add(nb).addScaledVector(na, 0.05).addScaledVector(nb, 0.05);
-  // Push the bend just outside the shared edge.
-  const out = na.clone().add(nb).normalize();
-  mid.copy(pa).add(pb).multiplyScalar(0.5).addScaledVector(out, 0.28);
-  return mid;
 }
 
 function rebuildElectricMeshes() {
   clearElectricMeshes();
   for (const run of electricRuns) {
-    const mats = _boltMats[run.player];
     for (let i = 0; i < run.stickers.length - 1; i++) {
       const a = run.stickers[i];
       const b = run.stickers[i + 1];
-      const pa = boltPoint(a, new THREE.Vector3());
-      const pb = boltPoint(b, new THREE.Vector3());
-      const mid = sharedEdgeBend(a, b);
-      const mesh = new THREE.Mesh(makeZigZagGeometry(pa, pb, mid, 0.035, i * 0.3), mats);
-      mesh.renderOrder = 3;
-      mesh.raycast = () => {};
-      mesh.userData = { a, b, mid, player: run.player, phase: i * 0.3 };
-      electricGroup.add(mesh);
+      const phase = i * 1.3;
+      const points = boltPolyline(a, b, phase);
+      const layers = [
+        { radius: BOLT_GLOW_RADIUS, mat: _boltGlowMats[run.player], order: 3, kind: "glowTube" },
+        { radius: BOLT_OUTLINE_RADIUS, mat: _boltOutlineMat, order: 4, kind: "outlineTube" },
+        { radius: BOLT_CORE_RADIUS, mat: _boltCoreMats[run.player], order: 5, kind: "coreTube" },
+      ];
+      for (const layer of layers) {
+        const mesh = new THREE.Mesh(polylineTube(points, layer.radius), layer.mat);
+        mesh.renderOrder = layer.order;
+        mesh.frustumCulled = false;
+        mesh.raycast = () => {};
+        mesh.userData = { a, b, phase, player: run.player, radius: layer.radius, kind: layer.kind };
+        electricGroup.add(mesh);
+      }
     }
     // Soft halo rings sitting just above each marked square in the run.
     for (const sticker of run.stickers) {
       const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(0.3, 0.018, 6, 20),
+        new THREE.TorusGeometry(0.3, 0.03, 6, 24),
         new THREE.MeshBasicMaterial({
           color: PLAYER_COLORS[run.player],
           toneMapped: false,
@@ -2135,6 +2238,9 @@ function rebuildElectricMeshes() {
 }
 
 function updateElectricFx(time) {
+  // The three tubes of one bolt share a path; build it once per frame per bolt.
+  let lastKey = null;
+  let points = null;
   for (const child of electricGroup.children) {
     const data = child.userData;
     if (data.kind === "glow" && data.sticker) {
@@ -2148,21 +2254,31 @@ function updateElectricFx(time) {
       child.scale.setScalar(pulse);
       if (child.material) child.material.opacity = 0.45 + 0.35 * (0.5 + 0.5 * Math.sin(time * 10));
     } else if (data.a && data.b) {
-      const pa = boltPoint(data.a, new THREE.Vector3());
-      const pb = boltPoint(data.b, new THREE.Vector3());
-      const mid = sharedEdgeBend(data.a, data.b);
-      const flicker = (time * 6 + data.phase) % 1;
+      const key = data.a.id + "-" + data.b.id + "-" + data.phase;
+      if (key !== lastKey) {
+        points = boltPolyline(data.a, data.b, data.phase + time * 9);
+        lastKey = key;
+      }
       child.geometry.dispose();
-      child.geometry = makeZigZagGeometry(pa, pb, mid, 0.032, data.phase + time * 3);
-      if (child.material) child.material.opacity = 0.7 + 0.3 * Math.abs(Math.sin(time * 14 + data.phase));
+      child.geometry = polylineTube(points, data.radius);
     }
   }
+  // The materials are shared between bolts, so flicker them once.
+  const flicker = 0.85 + 0.15 * Math.abs(Math.sin(time * 14));
+  for (const mat of _boltCoreMats) mat.opacity = flicker;
+  for (const mat of _boltGlowMats) mat.opacity = 0.3 + 0.12 * Math.abs(Math.sin(time * 9));
 }
 
 // --- Attack phase -----------------------------------------------------------
-const ATTACK_MS = 520;
-const ATTACK_STAGGER = 180;
-const ATTACK_SPIN_TURNS = 1.5; // about one and a half turns around the sticker normal
+// One attack takes about a second: a short wind-up lift, a spin, the hit
+// (with particles), then a settle. Attackers go one at a time.
+const ATTACK_MS = 1000;
+const ATTACK_WINDUP = 0.2; // share of ATTACK_MS spent lifting before the spin
+const ATTACK_HIT = 0.8; // the hit lands here, when the spin ends
+const ATTACK_SPIN_TURNS = 1.25; // Plus and Cross look the same every quarter turn
+const ATTACK_PAUSE_MS = 200; // short breather before the next attacker
+const BATTLE_CAM_MS = 400; // camera fly-to / fly-back time
+const BATTLE_CLOSER = 0.82; // battle camera distance, as a share of the player's
 
 // --- Particles (flat cartoon bursts, pooled, unlit) -------------------------
 const PARTICLE_POOL_SIZE = 96;
@@ -2397,9 +2513,9 @@ function popDestroy(sticker) {
 }
 
 /**
- * Play one attacker's motion: a quick spin around the sticker normal,
- * with a slight lift and scale-up during the spin. Hits land at the end
- * of the spin. Resolve when the motion (and any destroy pops) are done.
+ * Play one attacker's motion: a short wind-up lift, then a spin around the
+ * sticker normal with a slight lift and scale-up. The hit lands when the spin
+ * ends. Resolve when the motion (and any destroy pops) are done.
  */
 function animateAttacker(attacker, victimPlayer) {
   return new Promise((resolve) => {
@@ -2414,14 +2530,15 @@ function animateAttacker(attacker, victimPlayer) {
     let landed = false;
     const pending = [];
     const restZ = token.userData.split ? 0.04 : 0;
+    const spinTotal = ATTACK_SPIN_TURNS * Math.PI * 2;
 
     function landHits() {
       if (landed) return;
       landed = true;
       for (const target of targets) {
+        if (target.userData.owner !== victimPlayer) continue;
         flashSticker(target, PLAYER_COLORS[attacker.userData.owner], 260);
         if (target.userData.token) shakeToken(target.userData.token, 220);
-        if (target.userData.owner !== victimPlayer) continue;
         target.userData.hp -= 1;
         if (target.userData.hp <= 0) {
           pending.push(popDestroy(target));
@@ -2440,16 +2557,35 @@ function animateAttacker(attacker, victimPlayer) {
 
     function frame(now) {
       const u = Math.min(1, (now - start) / ATTACK_MS);
-      // Ease out the spin so it starts fast and settles at the end.
-      const spin = ATTACK_SPIN_TURNS * Math.PI * 2 * (1 - (1 - u) * (1 - u));
-      const pulse = Math.sin(u * Math.PI); // 0 at start and end, 1 in the middle
-      const lift = 0.12 * pulse;
-      const scale = 1 + 0.2 * pulse;
+      let spin = 0;
+      let lift = 0;
+      let scale = 1;
+      if (u < ATTACK_WINDUP) {
+        // Wind-up: rise and lean back a little.
+        const k = easeInOut(u / ATTACK_WINDUP);
+        lift = 0.1 * k;
+        scale = 1 + 0.12 * k;
+        spin = -0.3 * k;
+      } else if (u < ATTACK_HIT) {
+        // Spin, easing in and out, staying lifted and a bit bigger.
+        const k = (u - ATTACK_WINDUP) / (ATTACK_HIT - ATTACK_WINDUP);
+        const e = easeInOut(k);
+        spin = -0.3 + (spinTotal + 0.3) * e;
+        lift = 0.1 + 0.04 * Math.sin(k * Math.PI);
+        scale = 1.12 + 0.1 * Math.sin(k * Math.PI);
+      } else {
+        // The hit: drop back down with a small squash.
+        const k = (u - ATTACK_HIT) / (1 - ATTACK_HIT);
+        const e = easeInOut(k);
+        spin = spinTotal;
+        lift = 0.1 * (1 - e);
+        scale = 1.12 - 0.12 * e - 0.06 * Math.sin(k * Math.PI);
+      }
       token.rotation.z = restZ + spin;
       token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2 + lift;
       token.scale.setScalar(scale);
 
-      if (u >= 0.92) landHits();
+      if (u >= ATTACK_HIT) landHits();
 
       if (u < 1) {
         requestAnimationFrame(frame);
@@ -2469,30 +2605,106 @@ function animateAttacker(attacker, victimPlayer) {
   });
 }
 
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Recent attacks in the order they fired (handy for tests and debugging).
+const attackLog = [];
+
+/** Is this still a live Plus/Cross of `player`? */
+function isLiveAttacker(sticker, player) {
+  return (
+    sticker.userData.owner === player &&
+    !!sticker.userData.token &&
+    sticker.userData.hp > 0 &&
+    (sticker.userData.shape === "plus" || sticker.userData.shape === "cross")
+  );
+}
+
+const _framePos = new THREE.Vector3();
+const _frameDir = new THREE.Vector3();
+const _frameN = new THREE.Vector3();
+
 /**
- * The opponent's Plus and Cross all strike the player who just moved.
- * Attackers can overlap slightly (each starts 180ms after the last).
+ * Where the battle camera should sit to watch `attacker` hit `targets`:
+ * mostly in front of the attacker's face, leaning toward the victims, a bit
+ * closer than the player's own distance, with the horizon kept level.
+ */
+function battleFraming(attacker, targets, from) {
+  stickerWorldNormal(attacker, _frameDir);
+  _frameDir.multiplyScalar(1);
+  for (const target of targets) {
+    stickerWorldNormal(target, _frameN);
+    _frameDir.addScaledVector(_frameN, 0.7 / targets.length);
+  }
+  // Keep a little of the current view so the turn is not extreme.
+  _lookEye.copy(camera.position).sub(lookTarget).normalize();
+  _frameDir.addScaledVector(_lookEye, 0.5);
+  _frameDir.normalize();
+  const sign = from.sign;
+  let el = Math.asin(clampNumber(sign * _frameDir.y, -1, 1));
+  el = clampNumber(el, -1.0, 1.0);
+  let az = Math.atan2(_frameDir.x, _frameDir.z);
+  // Looking straight down/up at a face has no clear azimuth: keep the current one.
+  if (Math.hypot(_frameDir.x, _frameDir.z) < 0.05) az = from.az;
+  return {
+    az,
+    el,
+    dist: clampNumber(from.dist * BATTLE_CLOSER, LOOK_MIN_DISTANCE, LOOK_MAX_DISTANCE),
+    sign,
+  };
+}
+
+/**
+ * The opponent's Plus and Cross strike the player who just moved, one at a
+ * time: the longest-surviving (earliest placed) first. For each attacker the
+ * camera flies to its square, the attack plays out fully (spin, hits,
+ * particles, destroys), then a short pause. Afterwards the camera eases back
+ * to the player's own view. Input is blocked for the whole phase.
  */
 async function runAttackPhase(victimPlayer, attackerPlayer) {
   rebuildBelts();
-  const attackers = stickers.filter(
-    (s) =>
-      s.userData.owner === attackerPlayer &&
-      (s.userData.shape === "plus" || s.userData.shape === "cross"),
-  );
-  if (attackers.length === 0) {
+  const queue = stickers
+    .filter((s) => isLiveAttacker(s, attackerPlayer))
+    .sort((a, b) => a.userData.placedAt - b.userData.placedAt);
+  if (queue.length === 0) {
     refreshElectric();
     return;
   }
-  const runs = attackers.map(
-    (attacker, i) =>
-      new Promise((resolve) => {
-        setTimeout(() => {
-          animateAttacker(attacker, victimPlayer).then(resolve);
-        }, i * ATTACK_STAGGER);
-      }),
-  );
-  await Promise.all(runs);
+
+  const home = getOrbitState();
+  battleActive = true;
+  stopLookSpin();
+  lookDragging = false;
+  let moved = false;
+  try {
+    for (const attacker of queue) {
+      // Skip anyone destroyed (or changed) earlier in this phase.
+      if (!isLiveAttacker(attacker, attackerPlayer)) continue;
+      const targets = attackTargetsFor(attacker).filter(
+        (s) => s.userData.owner === victimPlayer,
+      );
+      // An attacker with nothing in range has no fight to show.
+      if (targets.length === 0) continue;
+
+      await flyCameraTo(battleFraming(attacker, targets, getOrbitState()), BATTLE_CAM_MS);
+      moved = true;
+      attackLog.push({
+        placedAt: attacker.userData.placedAt,
+        shape: attacker.userData.shape,
+        face: attacker.userData.face,
+        row: attacker.userData.row,
+        col: attacker.userData.col,
+        cam: camera.position.toArray(),
+        t: performance.now(),
+      });
+      if (attackLog.length > 200) attackLog.shift();
+      await animateAttacker(attacker, victimPlayer);
+      await delay(ATTACK_PAUSE_MS);
+    }
+    if (moved) await flyCameraTo(home, BATTLE_CAM_MS);
+  } finally {
+    battleActive = false;
+  }
   rebuildBelts();
   refreshElectric();
 }
@@ -2798,7 +3010,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
     }
     // Start a two-finger look if we now have two tracked touches.
     const ids = [...pointerPos.keys()];
-    if (ids.length >= 2 && lookGesture === null) {
+    if (ids.length >= 2 && lookGesture === null && !battleActive) {
       const a = pointerPos.get(ids[0]);
       const b = pointerPos.get(ids[1]);
       lookGesture = {
@@ -2816,6 +3028,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
 
   // Right-drag: free look. Middle-drag: dolly / zoom.
   if (event.button === 2 || event.button === 1) {
+    if (battleActive) return;
     if (inputLocked && event.button === 1) return;
     renderer.domElement.setPointerCapture(event.pointerId);
     lookGesture = {
@@ -2861,7 +3074,8 @@ renderer.domElement.addEventListener("pointermove", (event) => {
       lookGesture.lastX = event.clientX;
       lookGesture.lastY = event.clientY;
       const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
-      orbitCameraBy(-dx * perPixel, -dy * perPixel);
+      // Grab-and-turn: the cube follows the mouse.
+      orbitCameraBy(dx * perPixel, dy * perPixel);
       return;
     }
     if (lookGesture.type === "dolly" && event.pointerId === lookGesture.pointerIds[0]) {
@@ -2881,8 +3095,8 @@ renderer.domElement.addEventListener("pointermove", (event) => {
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
       const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
       orbitCameraBy(
-        -(midX - lookGesture.lastMidX) * perPixel,
-        -(midY - lookGesture.lastMidY) * perPixel,
+        (midX - lookGesture.lastMidX) * perPixel,
+        (midY - lookGesture.lastMidY) * perPixel,
       );
       if (lookGesture.lastDist > 1 && dist > 1) {
         zoomCameraBy(lookGesture.lastDist / dist);
@@ -3070,6 +3284,19 @@ if (new URLSearchParams(location.search).has("test")) {
     get electricRuns() {
       return electricRuns;
     },
+    get electricGroup() {
+      return electricGroup;
+    },
+    boltPolyline,
+    boltConsts: { core: BOLT_CORE_RADIUS, outline: BOLT_OUTLINE_RADIUS, glow: BOLT_GLOW_RADIUS },
+    get battleActive() {
+      return battleActive;
+    },
+    get attackLog() {
+      return attackLog;
+    },
+    getOrbitState,
+    ATTACK: { ATTACK_MS, ATTACK_PAUSE_MS, BATTLE_CAM_MS, ATTACK_SPIN_TURNS },
     orbitCameraBy,
     zoomCameraBy,
     lookTarget,
