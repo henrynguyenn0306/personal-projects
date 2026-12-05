@@ -267,30 +267,122 @@ function makeSpaceHaloTexture(size) {
   return texture;
 }
 
-/** A small heart, used as a "one hit left" pip on a damaged Circle. */
-function makeHeartTexture() {
+/**
+ * Jagged cartoon cracks across a token, used when a Tough shape has
+ * taken a hit. Drawn in black so they read on any player color.
+ */
+function makeCrackTexture() {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = "#141414";
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const cracks = [
+    [40, 70, 90, 95, 130, 80, 170, 120, 210, 100],
+    [60, 200, 100, 160, 140, 175, 190, 140],
+    [120, 40, 135, 90, 125, 150, 155, 210],
+    [30, 130, 80, 140, 70, 180],
+  ];
+  for (const pts of cracks) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0], pts[1]);
+    for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+    ctx.lineWidth = 9;
+    ctx.stroke();
+    // A thinner fork off the main crack.
+    const mid = Math.floor(pts.length / 4) * 2;
+    ctx.beginPath();
+    ctx.moveTo(pts[mid], pts[mid + 1]);
+    ctx.lineTo(pts[mid] + 28, pts[mid + 1] - 22);
+    ctx.lineTo(pts[mid] + 48, pts[mid + 1] - 10);
+    ctx.lineWidth = 6;
+    ctx.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** A little chipped shard, as if a piece broke off the damaged token. */
+function makeChipTexture() {
   const size = 64;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, size, size);
-  const x = size / 2;
-  const y = size / 2 + 2;
-  const s = size * 0.3;
   ctx.beginPath();
-  ctx.moveTo(x, y + s * 0.7);
-  ctx.bezierCurveTo(x - s * 1.6, y - s * 0.05, x - s * 0.8, y - s * 1.25, x, y - s * 0.45);
-  ctx.bezierCurveTo(x + s * 0.8, y - s * 1.25, x + s * 1.6, y - s * 0.05, x, y + s * 0.7);
+  ctx.moveTo(10, 22);
+  ctx.lineTo(30, 8);
+  ctx.lineTo(54, 18);
+  ctx.lineTo(50, 44);
+  ctx.lineTo(28, 56);
+  ctx.lineTo(8, 40);
   ctx.closePath();
-  ctx.fillStyle = "#fff7e8";
+  ctx.fillStyle = "#ffffff";
   ctx.fill();
   ctx.strokeStyle = "#141414";
-  ctx.lineWidth = size * 0.08;
+  ctx.lineWidth = 6;
   ctx.lineJoin = "round";
   ctx.stroke();
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * A flat, irregular blob with a black outline (white fill so we can tint
+ * it). Used as a particle, in the style of Tic-Tac-What?'s bursts.
+ */
+function makeBlobTexture(kind) {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, size, size);
+  ctx.translate(size / 2, size / 2);
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  if (kind === 0) {
+    // Round pebble.
+    ctx.beginPath();
+    ctx.ellipse(0, 1, 20, 18, -0.3, 0, Math.PI * 2);
+  } else if (kind === 1) {
+    // Lumpy blob.
+    ctx.beginPath();
+    ctx.moveTo(16, -8);
+    ctx.quadraticCurveTo(22, 8, 10, 18);
+    ctx.quadraticCurveTo(-4, 24, -18, 10);
+    ctx.quadraticCurveTo(-22, -8, -8, -18);
+    ctx.quadraticCurveTo(10, -22, 16, -8);
+  } else if (kind === 2) {
+    // Little chip / shard.
+    ctx.beginPath();
+    ctx.moveTo(-6, -18);
+    ctx.lineTo(16, -10);
+    ctx.lineTo(12, 16);
+    ctx.lineTo(-16, 10);
+    ctx.closePath();
+  } else {
+    // Small dot.
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+  }
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.strokeStyle = "#141414";
+  ctx.lineWidth = kind === 3 ? 5 : 6;
+  ctx.stroke();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
   return texture;
 }
 
@@ -457,53 +549,94 @@ addStarLayer(1100, 80, 0.45, 0.85);
 addStarLayer(180, 80, 0.85, 1.15);
 
 // --- Free look (trackball) --------------------------------------------------
-// Right-drag, two-finger trackpad drag, and two-finger touch tumble the
-// camera around the cube with no pole lock: you can go over the top or
-// under the bottom and keep going. Pinch (wheel + ctrl) and middle-drag
-// zoom, within the same distance limits as before. Left-drag is still
-// reserved for twisting.
+// Right-drag, two-finger trackpad drag, and two-finger touch orbit the
+// camera around the cube with no pole lock and no roll: you can go over
+// the top or under the bottom and keep going, and the horizon stays
+// level. Pinch (wheel + ctrl) and middle-drag zoom, within the same
+// distance limits as before. Left-drag is still reserved for twisting.
 
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const _lookEye = new THREE.Vector3();
-const _lookUp = new THREE.Vector3();
-const _lookSide = new THREE.Vector3();
-const _lookMove = new THREE.Vector3();
-const _lookAxis = new THREE.Vector3();
-const _lookQuat = new THREE.Quaternion();
+const _lookRefUp = new THREE.Vector3();
+const _lookRight = new THREE.Vector3();
+const _lookRightAfter = new THREE.Vector3();
+const _lookQ = new THREE.Quaternion();
+const _lookEyeDir = new THREE.Vector3();
 
-let lookSpinAxis = new THREE.Vector3(0, 1, 0);
-let lookSpinAngle = 0;
+// lookUpSign is +1 when the horizon is "world upright", and -1 after the
+// camera has gone over a pole and the view has flipped naturally.
+let lookUpSign = 1;
+let lookSpinYaw = 0;
+let lookSpinPitch = 0;
 let lookDragging = false;
 
 const clampNumber = (value, min, max) => Math.min(max, Math.max(min, value));
 
-/** Rotate the camera around the cube. Angles are in radians, trackball-style. */
-function orbitCameraBy(deltaX, deltaY, giveSpin = true) {
-  // Horizontal sign is flipped versus the old spherical orbit, so a
-  // rightward drag still moves the camera the same way as before.
-  _lookEye.copy(camera.position).sub(lookTarget);
-  _lookUp.copy(camera.up).normalize();
-  _lookSide.crossVectors(_lookUp, _lookEye).normalize();
-  _lookMove
-    .copy(_lookUp)
-    .multiplyScalar(deltaY)
-    .addScaledVector(_lookSide, -deltaX);
-  const angle = _lookMove.length();
-  if (angle < 1e-8) return;
-  _lookAxis.crossVectors(_lookMove, _lookEye).normalize();
-  applyLookRotation(_lookAxis, angle, giveSpin);
+function referenceUp(target) {
+  return target.set(0, lookUpSign, 0);
 }
 
-function applyLookRotation(axis, angle, giveSpin) {
-  _lookQuat.setFromAxisAngle(axis, angle);
+/**
+ * Set camera.up from the world-up (or the flipped world-up after a pole
+ * crossing) so the horizon never rolls sideways. lookAt then rebuilds
+ * the camera basis from that up.
+ */
+function applyCameraPose() {
   _lookEye.copy(camera.position).sub(lookTarget);
-  _lookEye.applyQuaternion(_lookQuat);
-  camera.up.applyQuaternion(_lookQuat);
+  if (_lookEye.lengthSq() < 1e-12) return;
+  _lookEyeDir.copy(_lookEye).normalize();
+  referenceUp(_lookRefUp);
+  camera.up.copy(_lookRefUp).addScaledVector(_lookEyeDir, -_lookRefUp.dot(_lookEyeDir));
+  if (camera.up.lengthSq() < 1e-10) {
+    // Exactly at a pole: keep any axis perpendicular to the eye.
+    camera.up.set(1, 0, 0);
+    if (Math.abs(_lookEyeDir.x) > 0.9) camera.up.set(0, 0, 1);
+  }
   camera.up.normalize();
-  camera.position.copy(lookTarget).add(_lookEye);
   camera.lookAt(lookTarget);
+}
+
+/**
+ * Rotate the camera around the cube with no roll.
+ * Horizontal drag yaws around the (possibly flipped) world-up axis.
+ * Vertical drag pitches around the camera's right axis.
+ * Going over the top or bottom flips the view naturally, but the
+ * horizon stays level — never tilted sideways.
+ */
+function orbitCameraBy(deltaX, deltaY, giveSpin = true) {
+  _lookEye.copy(camera.position).sub(lookTarget);
+  referenceUp(_lookRefUp);
+  _lookRight.crossVectors(_lookRefUp, _lookEye);
+  if (_lookRight.lengthSq() < 1e-10) {
+    // Nearly at a pole: use the camera's current right as a fallback.
+    _lookRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+  }
+  _lookRight.normalize();
+
+  // Yaw first, then pitch, so a mixed drag stays on a level horizon.
+  // The sign of deltaX matches the earlier wheel/mouse mapping (callers
+  // already flip mouse deltas).
+  if (Math.abs(deltaX) > 1e-10) {
+    _lookQ.setFromAxisAngle(_lookRefUp, -deltaX);
+    _lookEye.applyQuaternion(_lookQ);
+    _lookRight.applyQuaternion(_lookQ);
+  }
+  if (Math.abs(deltaY) > 1e-10) {
+    _lookQ.setFromAxisAngle(_lookRight, deltaY);
+    _lookEye.applyQuaternion(_lookQ);
+    // If the eye went through a pole, the right vector computed from the
+    // same world-up would flip. Flip the reference up so the view inverts
+    // smoothly instead of rolling sideways.
+    _lookRightAfter.crossVectors(_lookRefUp, _lookEye);
+    if (_lookRightAfter.lengthSq() > 1e-10 && _lookRightAfter.dot(_lookRight) < 0) {
+      lookUpSign *= -1;
+    }
+  }
+  camera.position.copy(lookTarget).add(_lookEye);
+  applyCameraPose();
   if (giveSpin) {
-    lookSpinAxis.copy(axis);
-    lookSpinAngle = angle;
+    lookSpinYaw = deltaX;
+    lookSpinPitch = deltaY;
   }
 }
 
@@ -516,16 +649,34 @@ function zoomCameraBy(factor) {
     LOOK_MAX_DISTANCE,
   );
   camera.position.copy(lookTarget).add(offset.setLength(distance));
-  camera.lookAt(lookTarget);
+  applyCameraPose();
 }
 
 function updateLookDamping() {
-  if (lookDragging || Math.abs(lookSpinAngle) < 1e-5) {
-    if (!lookDragging && Math.abs(lookSpinAngle) < 1e-5) lookSpinAngle = 0;
+  if (lookDragging) return;
+  if (Math.abs(lookSpinYaw) < 1e-5 && Math.abs(lookSpinPitch) < 1e-5) {
+    lookSpinYaw = 0;
+    lookSpinPitch = 0;
     return;
   }
-  applyLookRotation(lookSpinAxis, lookSpinAngle, false);
-  lookSpinAngle *= 1 - LOOK_DAMPING;
+  orbitCameraBy(lookSpinYaw, lookSpinPitch, false);
+  lookSpinYaw *= 1 - LOOK_DAMPING;
+  lookSpinPitch *= 1 - LOOK_DAMPING;
+}
+
+function resetLook() {
+  lookUpSign = 1;
+  lookSpinYaw = 0;
+  lookSpinPitch = 0;
+  lookDragging = false;
+  camera.position.set(5.9, 4.5, 7.05);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(lookTarget);
+}
+
+function stopLookSpin() {
+  lookSpinYaw = 0;
+  lookSpinPitch = 0;
 }
 
 // Right-drag looks around, so stop the browser's context menu on the canvas.
@@ -592,7 +743,9 @@ const stickers = [];
 const cubieMeshes = [];
 
 const stickerTexture = makeStickerTexture(256);
-const heartTexture = makeHeartTexture();
+const crackTexture = makeCrackTexture();
+const chipTexture = makeChipTexture();
+const blobTextures = [0, 1, 2, 3].map(makeBlobTexture);
 
 // The 27 cubies are a flat black body packed into one block.
 const cubieGeometry = new THREE.BoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE);
@@ -761,8 +914,8 @@ let hoveredSticker = null;
 let activeTwist = null;
 // True while an attack animation is running (place, twist, and cards wait).
 let inputLocked = false;
-// The 3 shape ids currently offered. Duplicates are allowed. A new set is
-// dealt after a shape is placed (not after a twist).
+// The offered shape ids. A new set is dealt after a shape is placed
+// (not after a twist). The ids in one offer are always distinct.
 let offeredIds = dealNewOffer();
 
 const turnLabel = document.getElementById("turn");
@@ -770,12 +923,16 @@ const handEl = document.getElementById("hand");
 const underAttackEl = document.getElementById("under-attack");
 
 function dealNewOffer(fixed = null) {
-  if (fixed && fixed.length === OFFER_COUNT) return fixed.slice();
-  const next = [];
-  for (let i = 0; i < OFFER_COUNT; i++) {
-    next.push(SHAPE_IDS[Math.floor(Math.random() * SHAPE_IDS.length)]);
+  if (fixed && fixed.length) return fixed.slice();
+  const pool = SHAPE_IDS.slice();
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const swap = pool[i];
+    pool[i] = pool[j];
+    pool[j] = swap;
   }
-  return next;
+  // If the pool is smaller than the offer size, just offer every shape.
+  return pool.slice(0, Math.min(OFFER_COUNT, pool.length));
 }
 
 function dealOffer(fixed = null) {
@@ -1261,23 +1418,44 @@ function makeShapeToken(shapeId, player, opacity = 1) {
     cap.rotation.z = Math.PI / 4;
   }
 
-  // Circle's remaining-hit pip lives in the hole of the ring. Hidden at 2 HP.
-  if (shapeId === "circle") {
-    const pip = new THREE.Mesh(
+  // Tough shapes (Circle) show cracks and a chipped piece after a hit.
+  if (shapeIsTough(shapeId)) {
+    const cracks = new THREE.Mesh(
+      new THREE.PlaneGeometry(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT),
+      new THREE.MeshBasicMaterial({
+        map: crackTexture,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        toneMapped: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+    );
+    cracks.position.z = SHAPE_DEPTH / 2 + 0.01;
+    cracks.visible = false;
+    cracks.raycast = () => {};
+    cracks.name = "damageCracks";
+    group.add(cracks);
+
+    const chip = new THREE.Mesh(
       new THREE.PlaneGeometry(0.16, 0.16),
       new THREE.MeshBasicMaterial({
-        map: heartTexture,
+        map: chipTexture,
+        color: color.clone(),
         transparent: true,
         opacity,
         depthWrite: false,
         toneMapped: false,
       }),
     );
-    pip.position.z = SHAPE_DEPTH / 2 + 0.016;
-    pip.visible = false;
-    pip.raycast = () => {};
-    pip.name = "hpPip";
-    group.add(pip);
+    chip.position.set(0.2, 0.16, SHAPE_DEPTH / 2 + 0.02);
+    chip.rotation.z = 0.45;
+    chip.visible = false;
+    chip.raycast = () => {};
+    chip.name = "damageChip";
+    group.add(chip);
   }
 
   group.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2;
@@ -1285,9 +1463,24 @@ function makeShapeToken(shapeId, player, opacity = 1) {
   return group;
 }
 
-function setTokenHpPip(token, show) {
-  const pip = token.getObjectByName("hpPip");
-  if (pip) pip.visible = !!show;
+function shapeIsTough(shapeId) {
+  return (SHAPES[shapeId]?.tags || []).includes("Tough");
+}
+
+/** Show or hide the broken-apart look on a damaged Tough token. */
+function setTokenDamage(token, damaged) {
+  if (!token) return;
+  const cracks = token.getObjectByName("damageCracks");
+  const chip = token.getObjectByName("damageChip");
+  if (cracks) cracks.visible = !!damaged;
+  if (chip) chip.visible = !!damaged;
+  // A tiny split, so the token looks slightly broken, not just drawn on.
+  token.userData.split = !!damaged;
+  if (damaged) {
+    token.rotation.z = 0.04;
+  } else if (!token.userData.animating) {
+    token.rotation.z = 0;
+  }
 }
 
 function setTokenOpacity(token, opacity) {
@@ -1369,7 +1562,7 @@ function placeShape(sticker, shapeId, player) {
   const token = makeShapeToken(shapeId, player);
   sticker.add(token);
   sticker.userData.token = token;
-  setTokenHpPip(token, sticker.userData.hp === 1 && SHAPES[shapeId].hp > 1);
+  setTokenDamage(token, sticker.userData.hp === 1 && shapeIsTough(shapeId));
   refreshElectric();
 }
 
@@ -1704,7 +1897,11 @@ function attackTargetsFor(sticker) {
 function underAttackCount(sticker) {
   if (!sticker) return 0;
   const victim = currentPlayer;
-  if (sticker.userData.owner !== victim) return 0;
+  const owner = sticker.userData.owner;
+  // Empty squares count too: N is how many enemy attacks would hit a
+  // shape if the current player placed one there. Occupied squares only
+  // count when they already belong to the current player.
+  if (owner !== null && owner !== victim) return 0;
   const enemy = 1 - victim;
   let n = 0;
   for (const other of stickers) {
@@ -1965,6 +2162,170 @@ function updateElectricFx(time) {
 // --- Attack phase -----------------------------------------------------------
 const ATTACK_MS = 520;
 const ATTACK_STAGGER = 180;
+const ATTACK_SPIN_TURNS = 1.5; // about one and a half turns around the sticker normal
+
+// --- Particles (flat cartoon bursts, pooled, unlit) -------------------------
+const PARTICLE_POOL_SIZE = 96;
+const particleGroup = new THREE.Group();
+scene.add(particleGroup);
+const particlePool = [];
+const _partOrigin = new THREE.Vector3();
+const _partNormal = new THREE.Vector3();
+const _partTangent = new THREE.Vector3();
+const _partBitangent = new THREE.Vector3();
+
+function initParticlePool() {
+  for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: blobTextures[i % blobTextures.length],
+      color: 0xffffff,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      opacity: 1,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.visible = false;
+    sprite.raycast = () => {};
+    sprite.renderOrder = 5;
+    particleGroup.add(sprite);
+    particlePool.push({
+      mesh: sprite,
+      active: false,
+      vel: new THREE.Vector3(),
+      gravity: 0,
+      life: 0,
+      maxLife: 1,
+      spin: 0,
+      baseScale: 0.1,
+    });
+  }
+}
+initParticlePool();
+
+function takeParticle() {
+  for (const p of particlePool) {
+    if (!p.active) return p;
+  }
+  return null;
+}
+
+/**
+ * Spawn a burst of flat cartoon blobs at `origin`, flying out along and
+ * off the face (`normal`). `color` tints the shards; some are black or
+ * white. Destroy bursts are bigger, faster, and fall with gravity.
+ */
+function spawnBurst(origin, normal, color, options) {
+  const count = options.count;
+  const speed = options.speed;
+  const gravity = options.gravity;
+  const life = options.life;
+  const size = options.size;
+  _partNormal.copy(normal).normalize();
+  _partTangent.set(1, 0, 0);
+  if (Math.abs(_partNormal.dot(_partTangent)) > 0.8) _partTangent.set(0, 0, 1);
+  _partTangent.cross(_partNormal).normalize();
+  _partBitangent.crossVectors(_partNormal, _partTangent).normalize();
+
+  for (let i = 0; i < count; i++) {
+    const p = takeParticle();
+    if (!p) break;
+    const angle = Math.random() * Math.PI * 2;
+    const out = 0.35 + Math.random();
+    const lift = 0.4 + Math.random() * 0.9;
+    p.vel
+      .copy(_partTangent)
+      .multiplyScalar(Math.cos(angle) * out)
+      .addScaledVector(_partBitangent, Math.sin(angle) * out)
+      .addScaledVector(_partNormal, lift)
+      .multiplyScalar(speed * (0.65 + Math.random() * 0.7));
+    p.mesh.position.copy(origin).addScaledVector(_partNormal, 0.08);
+    p.gravity = gravity;
+    p.maxLife = life * (0.7 + Math.random() * 0.5);
+    p.life = p.maxLife;
+    p.spin = (Math.random() - 0.5) * 10;
+    p.baseScale = size * (0.6 + Math.random() * 0.8);
+    p.mesh.scale.setScalar(p.baseScale);
+    // Mostly the hit shape's color; a few black ink dots and a white spark.
+    const roll = Math.random();
+    if (roll < 0.12) p.mesh.material.color.set(0x141414);
+    else if (roll < 0.2) p.mesh.material.color.set(0xfff7e8);
+    else if (roll < 0.4) p.mesh.material.color.copy(color).multiplyScalar(0.7);
+    else p.mesh.material.color.copy(color);
+    p.mesh.material.opacity = 1;
+    p.mesh.material.map = blobTextures[Math.floor(Math.random() * blobTextures.length)];
+    p.mesh.visible = true;
+    p.active = true;
+  }
+}
+
+/** A short white flash on a hit or destroy. */
+function spawnFlash(origin, normal) {
+  const p = takeParticle();
+  if (!p) return;
+  p.mesh.position.copy(origin).addScaledVector(normal, 0.1);
+  p.vel.set(0, 0, 0);
+  p.gravity = 0;
+  p.maxLife = 0.18;
+  p.life = p.maxLife;
+  p.spin = 0;
+  p.baseScale = 0.42;
+  p.mesh.scale.setScalar(p.baseScale);
+  p.mesh.material.color.set(0xffffff);
+  p.mesh.material.map = blobTextures[3];
+  p.mesh.material.opacity = 1;
+  p.mesh.visible = true;
+  p.active = true;
+}
+
+function spawnHitBurst(sticker) {
+  const owner = sticker.userData.owner;
+  const color = PLAYER_COLORS[owner === 0 || owner === 1 ? owner : currentPlayer].clone();
+  stickerWorldPos(sticker, _partOrigin);
+  stickerWorldNormal(sticker, _partNormal);
+  spawnFlash(_partOrigin, _partNormal);
+  spawnBurst(_partOrigin, _partNormal, color, {
+    count: 10,
+    speed: 1.7,
+    gravity: 5.5,
+    life: 0.4,
+    size: 0.11,
+  });
+}
+
+function spawnDestroyBurst(sticker) {
+  const owner = sticker.userData.owner;
+  const color = PLAYER_COLORS[owner === 0 || owner === 1 ? owner : currentPlayer].clone();
+  stickerWorldPos(sticker, _partOrigin);
+  stickerWorldNormal(sticker, _partNormal);
+  spawnFlash(_partOrigin, _partNormal);
+  spawnBurst(_partOrigin, _partNormal, color, {
+    count: 20,
+    speed: 2.6,
+    gravity: 7.5,
+    life: 0.7,
+    size: 0.15,
+  });
+}
+
+function updateParticles(dt) {
+  for (const p of particlePool) {
+    if (!p.active) continue;
+    p.life -= dt;
+    if (p.life <= 0) {
+      p.active = false;
+      p.mesh.visible = false;
+      continue;
+    }
+    p.vel.y -= p.gravity * dt;
+    p.mesh.position.addScaledVector(p.vel, dt);
+    const u = p.life / p.maxLife;
+    p.mesh.material.opacity = Math.min(1, u * 1.4);
+    const scale = p.baseScale * (0.65 + 0.35 * u);
+    p.mesh.scale.setScalar(scale);
+    p.mesh.material.rotation += p.spin * dt;
+  }
+}
 
 function easeInOut(t) {
   return t * t * (3 - 2 * t);
@@ -2010,6 +2371,7 @@ function popDestroy(sticker) {
       resolve();
       return;
     }
+    spawnDestroyBurst(sticker);
     token.userData.animating = true;
     const start = performance.now();
     const duration = 280;
@@ -2035,8 +2397,9 @@ function popDestroy(sticker) {
 }
 
 /**
- * Play one attacker's motion, apply its hits at the slam, and resolve
- * when its animation (and any destroy pops it caused) are done.
+ * Play one attacker's motion: a quick spin around the sticker normal,
+ * with a slight lift and scale-up during the spin. Hits land at the end
+ * of the spin. Resolve when the motion (and any destroy pops) are done.
  */
 function animateAttacker(attacker, victimPlayer) {
   return new Promise((resolve) => {
@@ -2048,53 +2411,52 @@ function animateAttacker(attacker, victimPlayer) {
     }
     token.userData.animating = true;
     const start = performance.now();
-    let slammed = false;
+    let landed = false;
     const pending = [];
+    const restZ = token.userData.split ? 0.04 : 0;
+
+    function landHits() {
+      if (landed) return;
+      landed = true;
+      for (const target of targets) {
+        flashSticker(target, PLAYER_COLORS[attacker.userData.owner], 260);
+        if (target.userData.token) shakeToken(target.userData.token, 220);
+        if (target.userData.owner !== victimPlayer) continue;
+        target.userData.hp -= 1;
+        if (target.userData.hp <= 0) {
+          pending.push(popDestroy(target));
+        } else {
+          if (target.userData.token) {
+            setTokenDamage(
+              target.userData.token,
+              target.userData.hp === 1 && shapeIsTough(target.userData.shape),
+            );
+          }
+          spawnHitBurst(target);
+        }
+      }
+      refreshElectric();
+    }
 
     function frame(now) {
       const u = Math.min(1, (now - start) / ATTACK_MS);
-      // 0–0.4: lift and size up. 0.4–0.55: slam. 0.55–1: settle.
-      let lift = 0;
-      let scale = 1;
-      if (u < 0.4) {
-        const t = easeInOut(u / 0.4);
-        lift = 0.22 * t;
-        scale = 1 + 0.22 * t;
-      } else if (u < 0.55) {
-        const t = (u - 0.4) / 0.15;
-        lift = 0.22 * (1 - t);
-        scale = 1.22 - 0.28 * t; // a little squash on impact
-      } else {
-        const t = easeInOut((u - 0.55) / 0.45);
-        lift = 0;
-        scale = 0.94 + 0.06 * t;
-      }
-      token.userData.liftMul = lift;
-      token.userData.scaleMul = scale;
+      // Ease out the spin so it starts fast and settles at the end.
+      const spin = ATTACK_SPIN_TURNS * Math.PI * 2 * (1 - (1 - u) * (1 - u));
+      const pulse = Math.sin(u * Math.PI); // 0 at start and end, 1 in the middle
+      const lift = 0.12 * pulse;
+      const scale = 1 + 0.2 * pulse;
+      token.rotation.z = restZ + spin;
       token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2 + lift;
       token.scale.setScalar(scale);
 
-      if (!slammed && u >= 0.45) {
-        slammed = true;
-        for (const target of targets) {
-          flashSticker(target, PLAYER_COLORS[attacker.userData.owner], 260);
-          if (target.userData.token) shakeToken(target.userData.token, 220);
-          if (target.userData.owner !== victimPlayer) continue;
-          target.userData.hp -= 1;
-          if (target.userData.token) {
-            setTokenHpPip(target.userData.token, target.userData.hp === 1 && SHAPES[target.userData.shape]?.hp > 1);
-          }
-          if (target.userData.hp <= 0) pending.push(popDestroy(target));
-        }
-        refreshElectric();
-      }
+      if (u >= 0.92) landHits();
 
       if (u < 1) {
         requestAnimationFrame(frame);
       } else {
-        token.userData.liftMul = 0;
-        token.userData.scaleMul = 1;
+        landHits();
         token.userData.animating = false;
+        token.rotation.z = restZ;
         token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2;
         token.scale.setScalar(1);
         Promise.all(pending).then(() => {
@@ -2447,7 +2809,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
         lastDist: Math.hypot(a.x - b.x, a.y - b.y),
       };
       lookDragging = true;
-      lookSpinAngle = 0;
+      stopLookSpin();
     }
     return;
   }
@@ -2463,7 +2825,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
       lastY: event.clientY,
     };
     lookDragging = true;
-    lookSpinAngle = 0;
+    stopLookSpin();
     return;
   }
 
@@ -2622,7 +2984,8 @@ function updateShapeBobs(time) {
 
 function animate() {
   requestAnimationFrame(animate);
-  const time = clock.getElapsedTime();
+  const dt = Math.min(0.05, clock.getDelta());
+  const time = clock.elapsedTime;
 
   // The cube stays still (no swirl drift, no pulse). Only the night sky drifts,
   // and the player can drag to look around.
@@ -2633,6 +2996,7 @@ function animate() {
   updateTwist(performance.now());
   updateShapeBobs(time);
   updateElectricFx(time);
+  updateParticles(dt);
   placeSpaceHalo();
   renderer.render(scene, camera);
 }
@@ -2710,22 +3074,31 @@ if (new URLSearchParams(location.search).has("test")) {
     zoomCameraBy,
     lookTarget,
     stopLook() {
-      lookSpinAngle = 0;
+      stopLookSpin();
       lookDragging = false;
     },
     resetCamera() {
-      lookSpinAngle = 0;
-      lookDragging = false;
-      camera.position.set(5.9, 4.5, 7.05);
-      camera.up.set(0, 1, 0);
-      camera.lookAt(lookTarget);
+      resetLook();
+    },
+    get lookUpSign() {
+      return lookUpSign;
+    },
+    cameraRoll() {
+      // The camera's right-axis Y component is 0 when the horizon is level.
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+      return right.y;
+    },
+    activeParticles() {
+      let n = 0;
+      for (const part of particlePool) if (part.active) n += 1;
+      return n;
     },
     runAttackPhase,
     setHovered,
-        showUnderAttack(sticker, x, y) {
-          updateUnderAttackLabel(sticker, { clientX: x, clientY: y });
-        },
-        clearBoard() {
+    showUnderAttack(sticker, x, y) {
+      updateUnderAttackLabel(sticker, { clientX: x, clientY: y });
+    },
+    clearBoard() {
       for (const sticker of stickers) clearStickerMark(sticker);
       rebuildBelts();
       refreshElectric();
