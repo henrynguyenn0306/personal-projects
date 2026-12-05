@@ -1,5 +1,5 @@
 // Tic Tac Toe ^2 — v0.1 step 2
-// A glowing energy cube you can spin, zoom, and click to mark. No turns or win check yet.
+// A monochrome Rubik's cube you can spin, zoom, and click to mark. No turns or win check yet.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -14,20 +14,23 @@ const CUBIE_SIZE = 1;
 const SPACING = CUBIE_SIZE;
 // Stickers are smaller than the cell so a thin dark gap of cube body shows
 // between them, like the plastic frame on a Rubik's cube.
-const STICKER_SIZE = 0.80;
+const STICKER_SIZE = 0.84;
 // Sit the sticker just outside the cubie face so it does not z-fight (flicker).
 const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.004;
 
-// One shared glow color for the stickers. Every sticker material points at
-// this same object, so later we can do ENERGY_COLOR.set(winnerColor) and the
-// cube will change with it (for example after a win explosion).
-const ENERGY_COLOR = new THREE.Color(0x3cf4ff);
-// Solid cube body — a deep blue, not the glow color.
-const BODY_COLOR = new THREE.Color(0x152238);
-// One mark color for now. A warm orange-magenta so it stands out from the cyan tiles.
+// One shared color for the unmarked stickers and their soft glow. Later we
+// can do CUBE_GLOW_COLOR.set(...) and the cube can follow it (for example
+// after a win explosion).
+const CUBE_GLOW_COLOR = new THREE.Color(0xd4d8de);
+// Classic black plastic cube body.
+const BODY_COLOR = new THREE.Color(0x111111);
+// One mark color for now. A strong magenta so it stays clear on light gray.
 // A second player color will come later.
-const MARK_COLOR = new THREE.Color(0xff4a6b);
-const HOVER_MIX = 0.35; // how far hover blends the color toward white
+const MARK_COLOR = new THREE.Color(0xff3355);
+const HOVER_MIX = 0.45; // how far hover blends the color toward white
+const STICKER_EMISSIVE = 0.22; // subtle glow on unmarked tiles
+const MARK_EMISSIVE = 0.4; // marks glow a little more so they pop
+const HOVER_EMISSIVE_BOOST = 0.12;
 const CLICK_MAX_MOVE = 5; // pixels: more than this is a drag, not a click
 const WHITE = new THREE.Color(0xffffff);
 
@@ -49,9 +52,8 @@ function roundedBoxSDF(x, y, halfW, halfH, radius) {
 }
 
 /**
- * Paint one rounded, swirly sticker on a hidden canvas and wrap it as a texture.
- * A bright cyan rim is baked into the texture so each sticker has one clean
- * glowing edge — no extra outline meshes needed.
+ * Paint a plain rounded-rectangle mask. The sticker's color comes from the
+ * material, so this texture is just white with transparent corners.
  */
 function makeStickerTexture(size) {
   const canvas = document.createElement("canvas");
@@ -59,14 +61,13 @@ function makeStickerTexture(size) {
   const ctx = canvas.getContext("2d");
   const image = ctx.createImageData(size, size);
   const data = image.data;
-  const cornerRadius = 0.14;
-  const rim = 0.035;
+  const cornerRadius = 0.13;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const u = (x + 0.5) / size - 0.5;
       const v = (y + 0.5) / size - 0.5;
-      // Inset by half a pixel so the rim is not clipped at the texture edge.
+      // Inset by half a pixel so the edge is not clipped at the texture border.
       const sdf = roundedBoxSDF(u, v, 0.5 - 0.5 / size, 0.5 - 0.5 / size, cornerRadius);
       const i = (y * size + x) * 4;
 
@@ -75,32 +76,10 @@ function makeStickerTexture(size) {
         continue;
       }
 
-      // Static swirl: a few sine waves twisted around the center.
-      const radius = Math.sqrt(u * u + v * v);
-      const angle = Math.atan2(v, u);
-      const swirl = angle + radius * 6.5;
-      let n = 0;
-      n += Math.sin(swirl * 3 + radius * 8) * 0.55;
-      n += Math.sin(swirl * 7 - radius * 14 + 1.3) * 0.3;
-      n += Math.sin((u * 9 + v * 4) * Math.PI * 2) * 0.15;
-      n = 0.25 + (n * 0.5 + 0.5) * 0.75;
-
-      let r = 10 + n * 160;
-      let g = 50 + n * 200;
-      let b = 110 + n * 145;
-
-      // Near the rounded edge, mix toward a bright cyan so bloom can catch it.
-      const edge = Math.max(0, 1 + sdf / rim);
-      if (edge > 0) {
-        const t = edge * edge;
-        r = r + (160 - r) * t;
-        g = g + (255 - g) * t;
-        b = b + (255 - b) * t;
-      }
-
-      data[i] = r;
-      data[i + 1] = g;
-      data[i + 2] = b;
+      // Flat white fill. The material color tints this to light gray (or a mark).
+      data[i] = 255;
+      data[i + 1] = 255;
+      data[i + 2] = 255;
       data[i + 3] = 255;
     }
   }
@@ -187,9 +166,9 @@ composer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.42, // strength — a clean glow, not a white wash
-  0.36, // radius
-  0.34, // threshold — sticker rims and the sun bloom
+  0.28, // strength — a soft halo, not a neon wash
+  0.32, // radius
+  0.42, // threshold — only a little of the sticker glow blooms
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
@@ -200,7 +179,7 @@ composer.addPass(new OutputPass());
 const sunPosition = new THREE.Vector3(-14.7, 0.25, -3.5);
 
 // Soft fill so the side of the cube facing away from the sun is still readable.
-const ambient = new THREE.HemisphereLight(0x4a6a9a, 0x08080c, 0.45);
+const ambient = new THREE.HemisphereLight(0x8a93a3, 0x1a1a1c, 0.7);
 scene.add(ambient);
 
 const sunLight = new THREE.PointLight(0xfff0d0, 90, 70, 2);
@@ -308,23 +287,26 @@ const stickers = [];
 
 const stickerTexture = makeStickerTexture(256);
 
-// The 27 cubies are a solid deep-blue body packed into one block.
+// The 27 cubies are a solid black-plastic body packed into one block.
 const cubieGeometry = new THREE.BoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE);
 const cubieMaterial = new THREE.MeshStandardMaterial({
-  roughness: 0.55,
-  metalness: 0.15,
+  roughness: 0.65,
+  metalness: 0.05,
 });
 cubieMaterial.color = BODY_COLOR;
 
 // A flat, slightly raised tile. Rounded corners come from the texture's alpha.
 const stickerGeometry = new THREE.PlaneGeometry(STICKER_SIZE, STICKER_SIZE);
-const stickerMaterial = new THREE.MeshBasicMaterial({
+const stickerMaterial = new THREE.MeshStandardMaterial({
   map: stickerTexture,
   alphaTest: 0.5,
   depthWrite: true,
-  toneMapped: false,
+  roughness: 0.45,
+  metalness: 0.05,
+  emissiveIntensity: STICKER_EMISSIVE,
 });
-stickerMaterial.color = ENERGY_COLOR;
+stickerMaterial.color = CUBE_GLOW_COLOR;
+stickerMaterial.emissive = CUBE_GLOW_COLOR;
 
 for (let i = -1; i <= 1; i++) {
   for (let j = -1; j <= 1; j++) {
@@ -345,7 +327,7 @@ for (let i = -1; i <= 1; i++) {
 }
 
 /**
- * Add a glowing sticker on one outer face of a cubie.
+ * Add a light-gray sticker on one outer face of a cubie.
  * Each sticker stores { face, row, col } in userData so we can find it later
  * when we add clicking.
  *
@@ -354,7 +336,7 @@ for (let i = -1; i <= 1; i++) {
  */
 function addSticker(cubie, face, i, j, k) {
   // Clone the material so later we can recolor this one sticker without
-  // changing all the others. They still share the same swirl texture.
+  // changing all the others. They still share the same rounded-rect texture.
   const sticker = new THREE.Mesh(stickerGeometry, stickerMaterial.clone());
   const { row, col } = faceRowCol(face, i, j, k);
   sticker.userData = { face, row, col, marked: false };
@@ -447,15 +429,20 @@ function stickerAtPointer(event) {
 
 /**
  * Paint a sticker its current color: mark color if it is marked, otherwise
- * the cyan energy color. If it is hovered, blend a little toward white so
- * it looks brighter.
+ * the light-gray cube color. If it is hovered, blend a little toward white
+ * and bump the glow so the hover is easy to see.
  */
 function paintSticker(sticker, hovered) {
-  const base = sticker.userData.marked ? MARK_COLOR : ENERGY_COLOR;
+  const base = sticker.userData.marked ? MARK_COLOR : CUBE_GLOW_COLOR;
   sticker.material.color.copy(base);
+  sticker.material.emissive.copy(base);
+  let glow = sticker.userData.marked ? MARK_EMISSIVE : STICKER_EMISSIVE;
   if (hovered) {
     sticker.material.color.lerp(WHITE, HOVER_MIX);
+    sticker.material.emissive.lerp(WHITE, HOVER_MIX);
+    glow += HOVER_EMISSIVE_BOOST;
   }
+  sticker.material.emissiveIntensity = glow;
 }
 
 function setHovered(sticker) {
@@ -497,6 +484,7 @@ renderer.domElement.addEventListener("pointerleave", () => {
   pointerDownPos = null;
   setHovered(null);
 });
+
 
 
 // --- Animation loop ---------------------------------------------------------
