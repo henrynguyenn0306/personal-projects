@@ -5,10 +5,6 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
-import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 // --- Sizes (world units) ----------------------------------------------------
 const CUBIE_SIZE = 1;
@@ -126,7 +122,7 @@ function tagIconElement(tagName) {
   return wrap;
 }
 
-// Cap the sharpness so bloom stays affordable on older laptops (like a 2017 MacBook).
+// Cap the sharpness so the game stays affordable on older laptops (like a 2017 MacBook).
 const MAX_PIXEL_RATIO = 1.5;
 
 // --- Small helper textures (drawn in code, no image files) ------------------
@@ -289,35 +285,43 @@ renderer.toneMapping = THREE.NoToneMapping;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
-// Bloom is off: the cube and offered ring are flat, and there is no sun.
-const composer = new EffectComposer(renderer);
-composer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
-composer.addPass(new RenderPass(scene, camera));
-const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0,
-  0.4,
-  1,
-);
-composer.addPass(bloomPass);
-composer.addPass(new OutputPass());
+// We render the scene directly (no EffectComposer / bloom). A composer target
+// would drop the canvas's MSAA, and even a zero-strength bloom pass can
+// soften dark edges. The cube should stay flat and sharp.
 
 // A faint bluish halo behind the cube, so it sits in the space scene
 // instead of looking cut out and pasted on.
+//
+// The sprite is a camera-facing quad. If it sat at the origin, the far
+// side of the cube would be behind it, and the additive glow would draw
+// over those black rims and wash them out to a light blue. We keep it
+// behind the whole cube (see placeSpaceHalo) and test depth so it never
+// paints over cube pixels.
 const spaceHalo = new THREE.Sprite(
   new THREE.SpriteMaterial({
     map: makeSpaceHaloTexture(64),
     color: 0xa8c4ff,
     transparent: true,
     blending: THREE.AdditiveBlending,
+    depthTest: true,
     depthWrite: false,
     opacity: 0.55,
     toneMapped: false,
   }),
 );
-spaceHalo.scale.set(8.5, 8.5, 1);
+spaceHalo.scale.set(10, 10, 1);
 spaceHalo.renderOrder = -1;
 scene.add(spaceHalo);
+
+/** Put the halo on the far side of the cube from the camera. */
+function placeSpaceHalo() {
+  const dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-6) return;
+  dir.normalize();
+  // The cube's corners are about 2.6 units from the center; 6 units back
+  // is safely behind every cubie, including a layer mid-twist.
+  spaceHalo.position.copy(controls.target).addScaledVector(dir, -6);
+}
 
 // --- Starfield --------------------------------------------------------------
 // We sprinkle dots on a big invisible sphere around the scene, like the night
@@ -620,8 +624,7 @@ function onResize() {
   camera.aspect = width / height;
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(width, height);
-  composer.setPixelRatio(pixelRatio);
-  composer.setSize(width, height);
+  placeSpaceHalo();
   applyViewOffset();
 }
 
@@ -673,12 +676,39 @@ function updateTurnUi() {
   );
 }
 
+// True while offers are sliding down or up; clicks must not select a card.
+let handMoving = false;
+let handToken = 0;
+
+const OFFER_HIDE_MS = 250;
+const OFFER_SHOW_MS = 300;
+
 /**
- * Build the offer row from OFFERED and SHAPES. Click an offered shape to
- * select it: all offers then hide and a round X button takes their place.
- * The X cancels the selection (nothing else happens).
+ * Slide every current offered shape down off the bottom of the screen,
+ * then resolve. If there are no cards, resolves right away.
  */
-function renderHand() {
+function slideOffersDown() {
+  const cards = [...handEl.querySelectorAll(".shape-card")];
+  if (cards.length === 0) return Promise.resolve();
+  handMoving = true;
+  for (const card of cards) {
+    card.classList.add("is-leaving");
+    card.style.pointerEvents = "none";
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    cards[0].addEventListener("animationend", finish, { once: true });
+    setTimeout(finish, OFFER_HIDE_MS + 40);
+  });
+}
+
+/** Paint the offer row (or the cancel button) into the hand, with no motion. */
+function buildHand() {
   handEl.replaceChildren();
 
   if (selectedShapeId !== null) {
@@ -735,11 +765,52 @@ function renderHand() {
 
     card.append(meta, preview, name);
     card.addEventListener("click", () => {
+      if (handMoving) return;
       selectedShapeId = shape.id;
       renderHand();
     });
     handEl.appendChild(card);
   }
+}
+
+/**
+ * Refresh the hand. If offered shapes are on screen, they first slide down
+ * (ease-in, 250ms). Then the new row is built: new offers slide up from
+ * below (ease-out, 300ms); the cancel button just appears.
+ */
+async function renderHand() {
+  const token = ++handToken;
+  if (handEl.querySelector(".shape-card")) {
+    await slideOffersDown();
+    if (token !== handToken) return;
+  }
+  buildHand();
+  if (selectedShapeId === null) {
+    const cards = [...handEl.querySelectorAll(".shape-card")];
+    if (cards.length > 0) {
+      handMoving = true;
+      for (const card of cards) {
+        card.classList.add("is-entering");
+        card.style.pointerEvents = "none";
+      }
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve();
+        };
+        cards[0].addEventListener("animationend", finish, { once: true });
+        setTimeout(finish, OFFER_SHOW_MS + 40);
+      });
+      if (token !== handToken) return;
+      for (const card of cards) {
+        card.classList.remove("is-entering");
+        card.style.pointerEvents = "";
+      }
+    }
+  }
+  handMoving = false;
   updateGhost();
 }
 
@@ -1257,7 +1328,8 @@ function animate() {
 
   updateTwist(performance.now());
   controls.update();
-  composer.render();
+  placeSpaceHalo();
+  renderer.render(scene, camera);
 }
 
 animate();
