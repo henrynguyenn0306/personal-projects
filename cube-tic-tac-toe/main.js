@@ -356,6 +356,17 @@ addStarLayer(180, 80, 0.85, 1.15);
 
 // --- Controls ---------------------------------------------------------------
 const controls = new OrbitControls(camera, renderer.domElement);
+// Look around is right-drag only. Left-drag used to also orbit, which made
+// twisting almost impossible: OrbitControls would capture the pointer (or
+// start a rotate if the press missed a sticker by a few pixels) and our
+// twist gesture never got a chance.
+controls.mouseButtons = {
+  LEFT: -1,
+  MIDDLE: THREE.MOUSE.DOLLY,
+  RIGHT: THREE.MOUSE.ROTATE,
+};
+// One finger is for twisting the cube; two fingers orbit and pinch-zoom.
+controls.touches = { ONE: -1, TWO: THREE.TOUCH.DOLLY_ROTATE };
 controls.enablePan = false;
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
@@ -364,14 +375,21 @@ controls.maxDistance = 16;
 controls.target.set(0, 0, 0);
 controls.update();
 
+// Right-drag looks around, so stop the browser's context menu on the canvas.
+renderer.domElement.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+});
+
 // --- Build the cube ---------------------------------------------------------
 // Every part of the cube lives in this group, so later we can spin or explode
 // the whole cube by moving just cubeGroup. Stars stay outside it.
 const cubeGroup = new THREE.Group();
 scene.add(cubeGroup);
 
-// All 54 sticker meshes. The raycaster checks only this list, never the cubie bodies.
+// All 54 sticker meshes, plus the 27 cubie bodies (for a drag that starts
+// on a thin black edge rather than a sticker).
 const stickers = [];
+const cubieMeshes = [];
 
 const stickerTexture = makeStickerTexture(256);
 
@@ -394,6 +412,7 @@ for (let i = -1; i <= 1; i++) {
       const cubie = new THREE.Mesh(cubieGeometry, cubieMaterial);
       cubie.position.set(i * SPACING, j * SPACING, k * SPACING);
       cubeGroup.add(cubie);
+      cubieMeshes.push(cubie);
 
       // Only the outer faces get stickers. Inner sides stay bare cube body.
       if (j === 1) addSticker(cubie, "top", i, j, k);
@@ -760,11 +779,9 @@ function worldToScreen(point) {
  *  - axis = normal x dragDir: turning around it slides the grabbed square
  *    along dragDir. The right-hand rule gives the direction for +90 degrees.
  */
-function computeTwist(sticker, dragX, dragY) {
-  const cubie = sticker.parent;
-  const normal = stickerNormal(sticker);
+function computeTwist(cubie, normal, dragX, dragY) {
   const drag = new THREE.Vector2(dragX, dragY);
-  const origin = worldToScreen(cubie.position);
+  const origin = worldToScreen(cubie.getWorldPosition(new THREE.Vector3()));
 
   // The two axes lying in the face's plane are the candidates.
   let best = null;
@@ -786,7 +803,7 @@ function computeTwist(sticker, dragX, dragY) {
   const axis = new THREE.Vector3().crossVectors(normal, dragDir); // already unit length
   // The layer is every cubie at the same position along the turning axis.
   const layerValue = Math.round(cubie.position.dot(axis) / SPACING);
-  const cubies = cubeGroup.children.filter(
+  const cubies = cubieMeshes.filter(
     (child) => Math.round(child.position.dot(axis) / SPACING) === layerValue,
   );
   return { axis, cubies };
@@ -871,55 +888,112 @@ function refreshStickers() {
 }
 
 // --- Pointer gestures -------------------------------------------------------
-// One gesture at a time. It starts when the pointer goes down ON a sticker:
-//  - moves less than TWIST_THRESHOLD, then released -> a click (place a shape)
-//  - moves farther -> a twist (once), and the gesture is over.
-// A press on empty space is not a gesture: OrbitControls handles it.
+// Left button (or one finger) on the cube:
+//   move less than TWIST_THRESHOLD, then release -> a click (place a shape)
+//   move farther -> a twist (once).
+// Left-drag on empty space does nothing. Right-drag (or two fingers) looks
+// around, handled by OrbitControls. We listen on the canvas and capture the
+// pointer for the whole left-drag so the twist still gets move/up events
+// even if the cursor leaves the canvas (and so OrbitControls cannot steal
+// the gesture).
+
 let gesture = null;
 
-// Capture phase on window: we run before OrbitControls, so we can switch it
-// off before it sees a press that landed on a sticker.
-window.addEventListener(
-  "pointerdown",
-  (event) => {
-    if (event.button !== 0 || event.target !== renderer.domElement) return;
-    const sticker = stickerAtPointer(event);
-    if (!sticker) return; // empty space: let OrbitControls look around
+/**
+ * What is under the pointer on the cube? Prefer a sticker (needed to place
+ * a shape); fall back to a cubie body so a drag that starts on a black
+ * edge can still twist.
+ */
+function hitOnCube(event) {
+  pointerToNdc(event);
+  raycaster.setFromCamera(pointerNdc, camera);
 
-    controls.enabled = false;
-    renderer.domElement.setPointerCapture(event.pointerId);
-    gesture = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      sticker,
-      twisted: false,
-    };
-  },
-  true,
-);
+  const stickerHits = raycaster.intersectObjects(stickers, true);
+  for (const hit of stickerHits) {
+    const sticker = stickerFromObject(hit.object);
+    if (sticker) {
+      return { sticker, cubie: sticker.parent, normal: stickerNormal(sticker) };
+    }
+  }
 
-window.addEventListener("pointermove", (event) => {
-  if (gesture === null || event.pointerId !== gesture.pointerId) return;
-  if (gesture.twisted || activeTwist !== null) return;
-  const dx = event.clientX - gesture.startX;
-  const dy = event.clientY - gesture.startY;
-  if (Math.hypot(dx, dy) < TWIST_THRESHOLD) return;
-
-  // Past the threshold: this is a twist, not a click.
-  gesture.twisted = true;
-  const twist = computeTwist(gesture.sticker, dx, dy);
-  if (twist) startTwist(twist.axis, twist.cubies);
-});
-
-function endGesture() {
-  gesture = null;
-  controls.enabled = true;
+  const bodyHits = raycaster.intersectObjects(cubieMeshes, false);
+  if (bodyHits.length === 0) return null;
+  const cubie = bodyHits[0].object;
+  let normal;
+  if (bodyHits[0].face) {
+    normal = snapToAxis(
+      bodyHits[0].face.normal.clone().transformDirection(cubie.matrixWorld),
+    );
+  } else {
+    const worldPos = cubie.getWorldPosition(new THREE.Vector3());
+    normal = snapToAxis(bodyHits[0].point.clone().sub(worldPos));
+  }
+  const sticker =
+    cubie.children.find(
+      (child) => stickers.includes(child) && stickerNormal(child).equals(normal),
+    ) || null;
+  return { sticker, cubie, normal };
 }
 
-window.addEventListener("pointerup", (event) => {
-  if (event.button !== 0 || gesture === null) return;
-  if (event.pointerId !== gesture.pointerId) return;
+function releaseGesturePointer(pointerId) {
+  if (renderer.domElement.hasPointerCapture(pointerId)) {
+    renderer.domElement.releasePointerCapture(pointerId);
+  }
+}
+
+function endGesture() {
+  if (gesture !== null) {
+    releaseGesturePointer(gesture.pointerId);
+    gesture = null;
+  }
+}
+
+renderer.domElement.addEventListener("pointerdown", (event) => {
+  // A second finger should cancel a pending (not-yet-fired) twist so
+  // OrbitControls can take over with two-finger orbit/zoom.
+  if (event.pointerType === "touch" && event.isPrimary === false) {
+    if (gesture !== null && gesture.twisted === false) endGesture();
+    return;
+  }
+  // Only the primary button (left mouse or one finger) starts a twist/place.
+  if (event.button !== 0) return;
+  if (activeTwist !== null) return;
+
+  const hit = hitOnCube(event);
+  if (!hit) return; // empty space: left-drag does nothing
+
+  renderer.domElement.setPointerCapture(event.pointerId);
+  gesture = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    sticker: hit.sticker,
+    cubie: hit.cubie,
+    normal: hit.normal,
+    twisted: false,
+  };
+});
+
+renderer.domElement.addEventListener("pointermove", (event) => {
+  if (gesture !== null && event.pointerId === gesture.pointerId) {
+    if (gesture.twisted || activeTwist !== null) return;
+    const dx = event.clientX - gesture.startX;
+    const dy = event.clientY - gesture.startY;
+    if (Math.hypot(dx, dy) < TWIST_THRESHOLD) return;
+
+    gesture.twisted = true;
+    const twist = computeTwist(gesture.cubie, gesture.normal, dx, dy);
+    if (twist) startTwist(twist.axis, twist.cubies);
+    return;
+  }
+
+  // Hover tint only while idle (not mid-gesture or mid-twist).
+  if (gesture !== null || activeTwist !== null) return;
+  setHovered(stickerAtPointer(event));
+});
+
+renderer.domElement.addEventListener("pointerup", (event) => {
+  if (gesture === null || event.pointerId !== gesture.pointerId) return;
   const { sticker, twisted } = gesture;
   endGesture();
 
@@ -927,24 +1001,19 @@ window.addEventListener("pointerup", (event) => {
   if (twisted) return;
   // No input while a layer is turning, and nothing to place without a card.
   if (activeTwist !== null || selectedShapeId === null) return;
-  // Occupied squares cannot be placed on.
-  if (sticker.userData.owner !== null) return;
+  // Occupied squares (or a press that only hit a cubie body) cannot be placed on.
+  if (!sticker || sticker.userData.owner !== null) return;
 
   placeShape(sticker, selectedShapeId, currentPlayer);
   endTurn();
 });
 
-window.addEventListener("pointercancel", () => {
-  if (gesture !== null) endGesture();
-});
-
-renderer.domElement.addEventListener("pointermove", (event) => {
-  // Hover tint only while idle (not mid-gesture or mid-twist).
-  if (gesture !== null || activeTwist !== null) return;
-  setHovered(stickerAtPointer(event));
+renderer.domElement.addEventListener("pointercancel", (event) => {
+  if (gesture !== null && event.pointerId === gesture.pointerId) endGesture();
 });
 
 renderer.domElement.addEventListener("pointerleave", () => {
+  if (gesture !== null) return;
   setHovered(null);
 });
 
