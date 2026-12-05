@@ -4,7 +4,6 @@
 // The cube is unlit: colors are painted on, not lit.
 
 import * as THREE from "three";
-import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 // --- Sizes (world units) ----------------------------------------------------
 const CUBIE_SIZE = 1;
@@ -42,8 +41,14 @@ const FACE_SHADE = {
   bottom: 0.78,
 };
 // Pixels the pointer must travel from a sticker before it counts as a twist
-// drag (less than this is a click).
-const TWIST_THRESHOLD = 10;
+// drag (less than this is a click). A bit higher so a short flick is ignored.
+const TWIST_THRESHOLD = 15;
+// How many times stiffer the drag is versus "90° per one cell on screen".
+// About 1.8× the pixels per 90°, so a fast short flick stays well under 60°.
+const TWIST_STIFFNESS = 1.8;
+// Finish the twist only if the angle at release is at least this (60°).
+// Flick speed is ignored; only the angle counts.
+const TWIST_COMMIT_ANGLE = Math.PI / 3;
 const SETTLE_DURATION = 150; // milliseconds to finish (or undo) a twist after release
 const GHOST_OPACITY = 0.4; // see-through preview of the selected shape
 
@@ -51,21 +56,46 @@ const GHOST_OPACITY = 0.4; // see-through preview of the selected shape
 const WHEEL_ORBIT_MAX_PX = 40; // biggest wheel step we orbit by (a mouse notch is ~100)
 const PINCH_ZOOM_PER_PX = 0.01; // pinch: zoom factor is exp(deltaY * this)
 const PINCH_MAX_PX = 50; // biggest pinch step we zoom by
-const SHAPE_ICON_SIZE = 0.62; // world size of the icon plane on a sticker
+const LOOK_MIN_DISTANCE = 3.6;
+const LOOK_MAX_DISTANCE = 16;
+const LOOK_DAMPING = 0.08; // leftover spin after a flick, like the old orbit feel
+
+// 2.5D token size: a short, chunky piece standing just off the sticker.
+const SHAPE_FOOTPRINT = 0.54; // overall width of a plus/cross/ring
+const SHAPE_DEPTH = 0.14;
+const SHAPE_LIFT = 0.036; // gap between the sticker and the token's back
+const SHAPE_OUTLINE = 0.026; // black cartoon outline thickness
+const SHAPE_BOB_SCALE = 0.03; // tiny idle breathing on placed shapes only
+const SHAPE_BOB_SPEED = 2.1;
+
+const OFFER_COUNT = 3;
+const SHAPE_IDS = ["circle", "plus", "cross"];
 
 // Every shape in the game is described here. To add a new shape later, put
-// its info in SHAPES and add its id to OFFERED — the card row builds itself.
+// its info in SHAPES — the card row builds itself from the offered set.
 const SHAPES = {
   circle: {
     id: "circle",
     name: "Circle",
     tags: ["Tough"],
     ability: "Can survive one hit",
+    hp: 2,
+  },
+  plus: {
+    id: "plus",
+    name: "Plus",
+    tags: ["Attacker"],
+    ability: "Attacks 4 cardinal squares",
+    hp: 1,
+  },
+  cross: {
+    id: "cross",
+    name: "Cross",
+    tags: ["Attacker"],
+    ability: "Attacks 4 diagonal squares",
+    hp: 1,
   },
 };
-
-// Which shapes are offered this game (ids from SHAPES). Right now, just Circle.
-const OFFERED = ["circle"];
 
 // Tag names become small icons (with a tooltip of the tag name).
 const TAG_ICONS = {
@@ -109,6 +139,13 @@ function cellColorFor(sticker, hovered) {
     base.lerp(PLAYER_COLORS[currentPlayer], HOVER_TINT);
   }
   return shadeForFace(base, face);
+}
+
+/** A darker, flat side-tint of a player color (no lighting). */
+function sideColorFor(color) {
+  const side = color.clone();
+  side.multiplyScalar(0.55);
+  return side;
 }
 
 /** Build a tag icon with a tooltip of the tag name. */
@@ -184,41 +221,6 @@ function makeStickerTexture(size) {
   return texture;
 }
 
-/**
- * Draw a Circle icon: a thick ring in `fillCss` with a black outer and
- * inner stroke. The center stays transparent so the tinted cell shows through.
- */
-function drawCircleIcon(ctx, cx, cy, radius, fillCss, strokeCss, strokeWidth, ringWidth) {
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.strokeStyle = strokeCss;
-  ctx.lineWidth = ringWidth + strokeWidth * 2;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.strokeStyle = fillCss;
-  ctx.lineWidth = ringWidth;
-  ctx.stroke();
-}
-
-/** Flat sticker-like icon texture, used as a plane on top of a cube square. */
-function makeShapeIconTexture(shapeId, fillCss) {
-  const size = 256;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  ctx.clearRect(0, 0, size, size);
-  if (shapeId === "circle") {
-    drawCircleIcon(ctx, size / 2, size / 2, size * 0.3, fillCss, "#141414", size * 0.085, size * 0.16);
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.needsUpdate = true;
-  return texture;
-}
-
 /** Soft round dot, used so stars look like points of light instead of squares. */
 function makeSoftDotTexture(size) {
   const canvas = document.createElement("canvas");
@@ -265,6 +267,33 @@ function makeSpaceHaloTexture(size) {
   return texture;
 }
 
+/** A small heart, used as a "one hit left" pip on a damaged Circle. */
+function makeHeartTexture() {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, size, size);
+  const x = size / 2;
+  const y = size / 2 + 2;
+  const s = size * 0.3;
+  ctx.beginPath();
+  ctx.moveTo(x, y + s * 0.7);
+  ctx.bezierCurveTo(x - s * 1.6, y - s * 0.05, x - s * 0.8, y - s * 1.25, x, y - s * 0.45);
+  ctx.bezierCurveTo(x + s * 0.8, y - s * 1.25, x + s * 1.6, y - s * 0.05, x, y + s * 0.7);
+  ctx.closePath();
+  ctx.fillStyle = "#fff7e8";
+  ctx.fill();
+  ctx.strokeStyle = "#141414";
+  ctx.lineWidth = size * 0.08;
+  ctx.lineJoin = "round";
+  ctx.stroke();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 // --- Scene, camera, renderer ------------------------------------------------
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x000000);
@@ -307,6 +336,12 @@ document.body.appendChild(renderer.domElement);
 // We render the scene directly (no EffectComposer / bloom). A composer target
 // would drop the canvas's MSAA, and even a zero-strength bloom pass can
 // soften dark edges. The cube should stay flat and sharp.
+
+// The camera always looks at the cube's center. We rotate the camera with
+// a trackball (no pole lock), instead of OrbitControls, so you can tumble
+// all the way over the top or under the bottom.
+const lookTarget = new THREE.Vector3(0, 0, 0);
+camera.lookAt(lookTarget);
 
 // A faint bluish halo behind the cube, so it sits in the space scene
 // instead of looking cut out and pasted on.
@@ -362,12 +397,12 @@ function snapshotSpace() {
 
 /** Put the halo on the far side of the cube from the camera. */
 function placeSpaceHalo() {
-  const dir = camera.position.clone().sub(controls.target);
+  const dir = camera.position.clone().sub(lookTarget);
   if (dir.lengthSq() < 1e-6) return;
   dir.normalize();
   // The cube's corners are about 2.6 units from the center; 6 units back
   // is safely behind every cubie, including a layer mid-twist.
-  spaceHalo.position.copy(controls.target).addScaledVector(dir, -6);
+  spaceHalo.position.copy(lookTarget).addScaledVector(dir, -6);
 }
 
 // --- Starfield --------------------------------------------------------------
@@ -421,27 +456,77 @@ function addStarLayer(count, radius, size, brightness) {
 addStarLayer(1100, 80, 0.45, 0.85);
 addStarLayer(180, 80, 0.85, 1.15);
 
-// --- Controls ---------------------------------------------------------------
-const controls = new OrbitControls(camera, renderer.domElement);
-// Look around is right-drag only. Left-drag used to also orbit, which made
-// twisting almost impossible: OrbitControls would capture the pointer (or
-// start a rotate if the press missed a sticker by a few pixels) and our
-// twist gesture never got a chance. The mouse wheel / trackpad is handled by
-// our own wheel handler below.
-controls.mouseButtons = {
-  LEFT: -1,
-  MIDDLE: THREE.MOUSE.DOLLY,
-  RIGHT: THREE.MOUSE.ROTATE,
-};
-// One finger is for twisting the cube; two fingers orbit and pinch-zoom.
-controls.touches = { ONE: -1, TWO: THREE.TOUCH.DOLLY_ROTATE };
-controls.enablePan = false;
-controls.enableDamping = true;
-controls.dampingFactor = 0.08;
-controls.minDistance = 3.6;
-controls.maxDistance = 16;
-controls.target.set(0, 0, 0);
-controls.update();
+// --- Free look (trackball) --------------------------------------------------
+// Right-drag, two-finger trackpad drag, and two-finger touch tumble the
+// camera around the cube with no pole lock: you can go over the top or
+// under the bottom and keep going. Pinch (wheel + ctrl) and middle-drag
+// zoom, within the same distance limits as before. Left-drag is still
+// reserved for twisting.
+
+const _lookEye = new THREE.Vector3();
+const _lookUp = new THREE.Vector3();
+const _lookSide = new THREE.Vector3();
+const _lookMove = new THREE.Vector3();
+const _lookAxis = new THREE.Vector3();
+const _lookQuat = new THREE.Quaternion();
+
+let lookSpinAxis = new THREE.Vector3(0, 1, 0);
+let lookSpinAngle = 0;
+let lookDragging = false;
+
+const clampNumber = (value, min, max) => Math.min(max, Math.max(min, value));
+
+/** Rotate the camera around the cube. Angles are in radians, trackball-style. */
+function orbitCameraBy(deltaX, deltaY, giveSpin = true) {
+  // Horizontal sign is flipped versus the old spherical orbit, so a
+  // rightward drag still moves the camera the same way as before.
+  _lookEye.copy(camera.position).sub(lookTarget);
+  _lookUp.copy(camera.up).normalize();
+  _lookSide.crossVectors(_lookUp, _lookEye).normalize();
+  _lookMove
+    .copy(_lookUp)
+    .multiplyScalar(deltaY)
+    .addScaledVector(_lookSide, -deltaX);
+  const angle = _lookMove.length();
+  if (angle < 1e-8) return;
+  _lookAxis.crossVectors(_lookMove, _lookEye).normalize();
+  applyLookRotation(_lookAxis, angle, giveSpin);
+}
+
+function applyLookRotation(axis, angle, giveSpin) {
+  _lookQuat.setFromAxisAngle(axis, angle);
+  _lookEye.copy(camera.position).sub(lookTarget);
+  _lookEye.applyQuaternion(_lookQuat);
+  camera.up.applyQuaternion(_lookQuat);
+  camera.up.normalize();
+  camera.position.copy(lookTarget).add(_lookEye);
+  camera.lookAt(lookTarget);
+  if (giveSpin) {
+    lookSpinAxis.copy(axis);
+    lookSpinAngle = angle;
+  }
+}
+
+/** Zoom the camera in/out by a factor (below 1 = closer), within the limits. */
+function zoomCameraBy(factor) {
+  const offset = camera.position.clone().sub(lookTarget);
+  const distance = clampNumber(
+    offset.length() * factor,
+    LOOK_MIN_DISTANCE,
+    LOOK_MAX_DISTANCE,
+  );
+  camera.position.copy(lookTarget).add(offset.setLength(distance));
+  camera.lookAt(lookTarget);
+}
+
+function updateLookDamping() {
+  if (lookDragging || Math.abs(lookSpinAngle) < 1e-5) {
+    if (!lookDragging && Math.abs(lookSpinAngle) < 1e-5) lookSpinAngle = 0;
+    return;
+  }
+  applyLookRotation(lookSpinAxis, lookSpinAngle, false);
+  lookSpinAngle *= 1 - LOOK_DAMPING;
+}
 
 // Right-drag looks around, so stop the browser's context menu on the canvas.
 renderer.domElement.addEventListener("contextmenu", (event) => {
@@ -451,13 +536,11 @@ renderer.domElement.addEventListener("contextmenu", (event) => {
 // --- Trackpad and wheel -----------------------------------------------------
 // On a Mac trackpad a two-finger drag arrives as wheel events WITHOUT ctrlKey,
 // and a pinch arrives as wheel events WITH ctrlKey. We handle both ourselves:
-//  - two-finger drag (or a plain mouse wheel): orbit around the cube. The
-//    scale is the same as OrbitControls' drag-rotate: a full canvas height of
+//  - two-finger drag (or a plain mouse wheel): tumble around the cube. The
+//    scale is the same as the old drag-rotate: a full canvas height of
 //    movement is one full turn (2*PI * pixels / canvas height). The signs make
 //    the cube follow your fingers (macOS "natural" scrolling).
 //  - pinch: zoom by exp(deltaY * 0.01) per event, clamped to min/max distance.
-// OrbitControls' own wheel zoom never sees these events (we stop them first),
-// but its zoom stays on for middle-drag and two-finger touch pinch.
 
 /** Wheel deltas can be in pixels, lines or pages; turn them into pixels. */
 function wheelPixels(event) {
@@ -468,37 +551,13 @@ function wheelPixels(event) {
   return { x: event.deltaX, y: event.deltaY };
 }
 
-const clampNumber = (value, min, max) => Math.min(max, Math.max(min, value));
-
-/** Move the camera around the target by horizontal / vertical angles (radians). */
-function orbitCameraBy(deltaTheta, deltaPhi) {
-  const offset = camera.position.clone().sub(controls.target);
-  const spherical = new THREE.Spherical().setFromVector3(offset);
-  spherical.theta += deltaTheta;
-  spherical.phi = clampNumber(spherical.phi + deltaPhi, 0.01, Math.PI - 0.01);
-  offset.setFromSpherical(spherical);
-  camera.position.copy(controls.target).add(offset);
-  camera.lookAt(controls.target);
-}
-
-/** Zoom the camera in/out by a factor (below 1 = closer), within the limits. */
-function zoomCameraBy(factor) {
-  const offset = camera.position.clone().sub(controls.target);
-  const distance = clampNumber(
-    offset.length() * factor,
-    controls.minDistance,
-    controls.maxDistance,
-  );
-  camera.position.copy(controls.target).add(offset.setLength(distance));
-}
-
-// Capture phase on window, so this runs before OrbitControls' own wheel
-// listener on the canvas; stopPropagation keeps that one from running.
+// Capture phase on window, so this runs first; preventDefault stops the page
+// from scrolling or the browser from zooming on a pinch.
 window.addEventListener(
   "wheel",
   (event) => {
     if (event.target !== renderer.domElement) return;
-    event.preventDefault(); // no page scroll / browser zoom
+    event.preventDefault();
     event.stopPropagation();
 
     const delta = wheelPixels(event);
@@ -507,7 +566,7 @@ window.addEventListener(
       const dy = clampNumber(delta.y, -PINCH_MAX_PX, PINCH_MAX_PX);
       zoomCameraBy(Math.exp(dy * PINCH_ZOOM_PER_PX));
     } else {
-      // Two-finger drag: orbit like OrbitControls does for a mouse drag.
+      // Two-finger drag: tumble like a trackball (no pole lock).
       const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
       const dx = clampNumber(delta.x, -WHEEL_ORBIT_MAX_PX, WHEEL_ORBIT_MAX_PX);
       const dy = clampNumber(delta.y, -WHEEL_ORBIT_MAX_PX, WHEEL_ORBIT_MAX_PX);
@@ -523,12 +582,17 @@ window.addEventListener(
 const cubeGroup = new THREE.Group();
 scene.add(cubeGroup);
 
+// Electric bolts live in world space and are rebuilt after board changes.
+const electricGroup = new THREE.Group();
+scene.add(electricGroup);
+
 // All 54 sticker meshes, plus the 27 cubie bodies (for a drag that starts
 // on a thin black edge rather than a sticker).
 const stickers = [];
 const cubieMeshes = [];
 
 const stickerTexture = makeStickerTexture(256);
+const heartTexture = makeHeartTexture();
 
 // The 27 cubies are a flat black body packed into one block.
 const cubieGeometry = new THREE.BoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE);
@@ -575,7 +639,15 @@ function addSticker(cubie, face, i, j, k) {
   // changing all the others. They still share the same outline texture.
   const sticker = new THREE.Mesh(stickerGeometry, stickerMaterial.clone());
   const { row, col } = faceRowCol(face, i, j, k);
-  sticker.userData = { face, row, col, owner: null, shape: null };
+  sticker.userData = {
+    face,
+    row,
+    col,
+    owner: null,
+    shape: null,
+    hp: 0,
+    token: null,
+  };
   stickers.push(sticker);
 
   // Place the plane on the outward face, then rotate it so it looks outward
@@ -687,15 +759,101 @@ let hoveredSticker = null;
 // The layer that is picked up or turning right now, or null. While it is set,
 // the player cannot start another twist or place a shape.
 let activeTwist = null;
+// True while an attack animation is running (place, twist, and cards wait).
+let inputLocked = false;
+// The 3 shape ids currently offered. Duplicates are allowed. A new set is
+// dealt after a shape is placed (not after a twist).
+let offeredIds = dealNewOffer();
 
 const turnLabel = document.getElementById("turn");
 const handEl = document.getElementById("hand");
+const underAttackEl = document.getElementById("under-attack");
+
+function dealNewOffer(fixed = null) {
+  if (fixed && fixed.length === OFFER_COUNT) return fixed.slice();
+  const next = [];
+  for (let i = 0; i < OFFER_COUNT; i++) {
+    next.push(SHAPE_IDS[Math.floor(Math.random() * SHAPE_IDS.length)]);
+  }
+  return next;
+}
+
+function dealOffer(fixed = null) {
+  offeredIds = dealNewOffer(fixed);
+}
+
+/** A chunky plus path centered at the origin, used by both Plus and Cross. */
+function plusPath(ctx, cx, cy, armLength, armWidth) {
+  const h = armWidth / 2;
+  const L = armLength / 2;
+  ctx.beginPath();
+  ctx.moveTo(cx - h, cy - L);
+  ctx.lineTo(cx + h, cy - L);
+  ctx.lineTo(cx + h, cy - h);
+  ctx.lineTo(cx + L, cy - h);
+  ctx.lineTo(cx + L, cy + h);
+  ctx.lineTo(cx + h, cy + h);
+  ctx.lineTo(cx + h, cy + L);
+  ctx.lineTo(cx - h, cy + L);
+  ctx.lineTo(cx - h, cy + h);
+  ctx.lineTo(cx - L, cy + h);
+  ctx.lineTo(cx - L, cy - h);
+  ctx.lineTo(cx - h, cy - h);
+  ctx.closePath();
+}
+
+/** Flat 2.5D art of a shape, used on the offered-shape cards. */
+function paintOfferedShape(ctx, size, shapeId, fillCss) {
+  const cx = size / 2;
+  const cy = size / 2 - size * 0.02;
+  const darkCss = sideColorFor(new THREE.Color(fillCss)).getStyle();
+  const stroke = size * 0.07;
+  // Draw a hidden copy first, offset down, for the dark side band and a
+  // black cartoon base, so the card art matches the chunky tokens on the cube.
+  const layers = [
+    { dy: size * 0.07, fill: "#141414", line: "#141414", width: stroke * 1.35 },
+    { dy: size * 0.04, fill: darkCss, line: "#141414", width: stroke },
+    { dy: 0, fill: fillCss, line: "#141414", width: stroke },
+  ];
+  for (const layer of layers) {
+    ctx.save();
+    ctx.translate(0, layer.dy);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    if (shapeId === "circle") {
+      const radius = size * 0.28;
+      const ring = size * 0.16;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = layer.line;
+      ctx.lineWidth = ring + layer.width * 1.15;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = layer.fill;
+      ctx.lineWidth = ring;
+      ctx.stroke();
+    } else {
+      ctx.save();
+      ctx.translate(cx, cy);
+      if (shapeId === "cross") ctx.rotate(Math.PI / 4);
+      plusPath(ctx, 0, 0, size * 0.72, size * 0.24);
+      ctx.restore();
+      ctx.fillStyle = layer.fill;
+      ctx.strokeStyle = layer.line;
+      ctx.lineWidth = layer.width;
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
 
 /**
- * A flat, unlit ring in the current player's bright color — no bevel,
- * no outline, no box. Matches the cube's cartoon style.
+ * A 2.5D, unlit shape in the current player's color, with a dark side band
+ * and a black outline. Matches the tokens that sit on the cube.
  */
-function makeOfferedRing(shapeId, player) {
+function makeOfferedPreview(shapeId, player) {
   const size = 256;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
@@ -703,13 +861,7 @@ function makeOfferedRing(shapeId, player) {
   canvas.setAttribute("aria-hidden", "true");
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, size, size);
-  if (shapeId === "circle") {
-    ctx.beginPath();
-    ctx.arc(size / 2, size / 2, size * 0.32, 0, Math.PI * 2);
-    ctx.strokeStyle = PLAYER_COLOR_CSS[player];
-    ctx.lineWidth = size * 0.2;
-    ctx.stroke();
-  }
+  paintOfferedShape(ctx, size, shapeId, PLAYER_COLOR_CSS[player]);
   return canvas;
 }
 
@@ -857,6 +1009,7 @@ function buildHand() {
     cancel.innerHTML =
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/></svg>';
     cancel.addEventListener("click", () => {
+      if (inputLocked || handMoving) return;
       selectedShapeId = null;
       renderHand();
     });
@@ -866,7 +1019,7 @@ function buildHand() {
     return;
   }
 
-  for (const id of OFFERED) {
+  for (const id of offeredIds) {
     const shape = SHAPES[id];
     const card = document.createElement("button");
     card.type = "button";
@@ -891,7 +1044,7 @@ function buildHand() {
 
     meta.append(tags, ability);
 
-    const preview = makeOfferedRing(shape.id, currentPlayer);
+    const preview = makeOfferedPreview(shape.id, currentPlayer);
 
     // The name stays visible under the ring.
     const name = document.createElement("span");
@@ -900,7 +1053,7 @@ function buildHand() {
 
     card.append(meta, preview, name);
     card.addEventListener("click", () => {
-      if (handMoving) return;
+      if (handMoving || inputLocked) return;
       selectedShapeId = shape.id;
       renderHand();
     });
@@ -957,22 +1110,227 @@ async function renderHand(tintSwap = null) {
   updateGhost();
 }
 
+// --- 2.5D shape tokens ------------------------------------------------------
+// Shared geometries, cloned materials per token. Unlit, with a darker side
+// band and a slightly larger black hull for the cartoon outline.
+
+function makeAnnulusShape(outer, inner) {
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0, outer, 0, Math.PI * 2, false);
+  const hole = new THREE.Path();
+  hole.absarc(0, 0, inner, 0, Math.PI * 2, true);
+  shape.holes.push(hole);
+  return shape;
+}
+
+function makePlusShape(armLength, armWidth) {
+  const h = armWidth / 2;
+  const L = armLength / 2;
+  const shape = new THREE.Shape();
+  shape.moveTo(-h, L);
+  shape.lineTo(h, L);
+  shape.lineTo(h, h);
+  shape.lineTo(L, h);
+  shape.lineTo(L, -h);
+  shape.lineTo(h, -h);
+  shape.lineTo(h, -L);
+  shape.lineTo(-h, -L);
+  shape.lineTo(-h, -h);
+  shape.lineTo(-L, -h);
+  shape.lineTo(-L, h);
+  shape.lineTo(-h, h);
+  shape.closePath();
+  return shape;
+}
+
+function makeExtrude(shape2d, depth) {
+  const geo = new THREE.ExtrudeGeometry(shape2d, {
+    depth,
+    bevelEnabled: false,
+    curveSegments: 24,
+  });
+  // Center the block on Z so we can stand it just off the sticker.
+  geo.translate(0, 0, -depth / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const TOKEN_GEOM = {
+  circle: makeExtrude(
+    makeAnnulusShape(SHAPE_FOOTPRINT * 0.5, SHAPE_FOOTPRINT * 0.22),
+    SHAPE_DEPTH,
+  ),
+  plus: makeExtrude(makePlusShape(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT * 0.32), SHAPE_DEPTH),
+};
+// Cross is the plus, turned 45° in the sticker plane.
+TOKEN_GEOM.cross = TOKEN_GEOM.plus;
+
+const TOKEN_OUTLINE_GEOM = {
+  circle: makeExtrude(
+    makeAnnulusShape(
+      SHAPE_FOOTPRINT * 0.5 + SHAPE_OUTLINE,
+      Math.max(0.04, SHAPE_FOOTPRINT * 0.22 - SHAPE_OUTLINE),
+    ),
+    SHAPE_DEPTH + SHAPE_OUTLINE * 1.4,
+  ),
+  plus: makeExtrude(
+    makePlusShape(SHAPE_FOOTPRINT + SHAPE_OUTLINE * 2, SHAPE_FOOTPRINT * 0.32 + SHAPE_OUTLINE * 2),
+    SHAPE_DEPTH + SHAPE_OUTLINE * 1.4,
+  ),
+};
+TOKEN_OUTLINE_GEOM.cross = TOKEN_OUTLINE_GEOM.plus;
+
+function makeSideMaterial(color, opacity) {
+  return new THREE.MeshBasicMaterial({
+    color: sideColorFor(color),
+    toneMapped: false,
+    transparent: opacity < 1,
+    opacity,
+    depthWrite: opacity >= 1,
+  });
+}
+
+function makeTopMaterial(color, opacity) {
+  return new THREE.MeshBasicMaterial({
+    color: color.clone(),
+    toneMapped: false,
+    transparent: opacity < 1,
+    opacity,
+    depthWrite: opacity >= 1,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+}
+
+function makeCapGeometry(shape2d) {
+  const geo = new THREE.ShapeGeometry(shape2d, 24);
+  return geo;
+}
+
+function makeOutlineMaterial(opacity) {
+  return new THREE.MeshBasicMaterial({
+    color: BODY_COLOR,
+    toneMapped: false,
+    transparent: opacity < 1,
+    opacity,
+    depthWrite: opacity >= 1,
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * Build a 2.5D token in the player's color. The group is meant to be a
+ * child of a sticker, sitting on the sticker's +Z (outward) axis.
+ */
+function makeShapeToken(shapeId, player, opacity = 1) {
+  const color = PLAYER_COLORS[player].clone();
+  const group = new THREE.Group();
+  group.userData = {
+    kind: "token",
+    shapeId,
+    player,
+    bobPhase: Math.random() * Math.PI * 2,
+    animating: false,
+    scaleMul: 1,
+    liftMul: 0,
+  };
+
+  const outline = new THREE.Mesh(TOKEN_OUTLINE_GEOM[shapeId], makeOutlineMaterial(opacity));
+  // Keep the black hull a little behind so it rims the sides, not the top face.
+  outline.position.z = -SHAPE_OUTLINE * 0.65;
+  outline.raycast = () => {};
+  group.add(outline);
+
+  // The extruded block is the darker side band (we don't rely on geometry groups).
+  const body = new THREE.Mesh(TOKEN_GEOM[shapeId], makeSideMaterial(color, opacity));
+  group.add(body);
+
+  // A flat, bright cap sits on the front so the player's color pops.
+  const capShape =
+    shapeId === "circle"
+      ? makeAnnulusShape(SHAPE_FOOTPRINT * 0.5, SHAPE_FOOTPRINT * 0.22)
+      : makePlusShape(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT * 0.32);
+  const cap = new THREE.Mesh(makeCapGeometry(capShape), makeTopMaterial(color, opacity));
+  cap.position.z = SHAPE_DEPTH / 2 + 0.001;
+  group.add(cap);
+
+  if (shapeId === "cross") {
+    body.rotation.z = Math.PI / 4;
+    outline.rotation.z = Math.PI / 4;
+    cap.rotation.z = Math.PI / 4;
+  }
+
+  // Circle's remaining-hit pip lives in the hole of the ring. Hidden at 2 HP.
+  if (shapeId === "circle") {
+    const pip = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.16, 0.16),
+      new THREE.MeshBasicMaterial({
+        map: heartTexture,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    pip.position.z = SHAPE_DEPTH / 2 + 0.016;
+    pip.visible = false;
+    pip.raycast = () => {};
+    pip.name = "hpPip";
+    group.add(pip);
+  }
+
+  group.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2;
+  group.raycast = () => {};
+  return group;
+}
+
+function setTokenHpPip(token, show) {
+  const pip = token.getObjectByName("hpPip");
+  if (pip) pip.visible = !!show;
+}
+
+function setTokenOpacity(token, opacity) {
+  token.traverse((child) => {
+    if (!child.material) return;
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    for (const mat of mats) {
+      mat.transparent = opacity < 1;
+      mat.opacity = opacity;
+      mat.depthWrite = opacity >= 1;
+    }
+  });
+}
+
 // --- Ghost preview ----------------------------------------------------------
 // While a shape is selected, hovering an empty square shows the shape on it at
-// about 40% opacity. One shared mesh is moved from square to square.
-const ghostTextures = new Map();
-const ghostMesh = new THREE.Mesh(
-  new THREE.PlaneGeometry(SHAPE_ICON_SIZE, SHAPE_ICON_SIZE),
-  new THREE.MeshBasicMaterial({
-    transparent: true,
-    opacity: GHOST_OPACITY,
-    depthWrite: false,
-    toneMapped: false,
-  }),
-);
-ghostMesh.position.z = 0.012;
-ghostMesh.visible = false;
-ghostMesh.raycast = () => {}; // the ghost must never catch clicks or hovers
+// about 40% opacity. One shared group is moved from square to square.
+const ghostTokens = new Map();
+let ghostToken = null;
+
+function ghostKey(shapeId, player) {
+  return shapeId + ":" + player;
+}
+
+function getGhostToken(shapeId, player) {
+  const key = ghostKey(shapeId, player);
+  if (!ghostTokens.has(key)) {
+    const token = makeShapeToken(shapeId, player, GHOST_OPACITY);
+    token.userData.kind = "ghost";
+    token.raycast = () => {};
+    token.traverse((child) => {
+      child.raycast = () => {};
+    });
+    ghostTokens.set(key, token);
+  }
+  return ghostTokens.get(key);
+}
+
+function hideGhost() {
+  if (ghostToken && ghostToken.parent) ghostToken.parent.remove(ghostToken);
+  if (ghostToken) ghostToken.visible = false;
+  ghostToken = null;
+}
 
 /** Show the ghost on the hovered square, or hide it when it does not apply. */
 function updateGhost() {
@@ -980,56 +1338,74 @@ function updateGhost() {
   const show =
     selectedShapeId !== null &&
     activeTwist === null &&
+    !inputLocked &&
     sticker !== null &&
     sticker.userData.owner === null;
   if (!show) {
-    ghostMesh.visible = false;
+    hideGhost();
     return;
   }
-  const key = selectedShapeId + ":" + currentPlayer;
-  if (!ghostTextures.has(key)) {
-    ghostTextures.set(
-      key,
-      makeShapeIconTexture(selectedShapeId, PLAYER_COLOR_CSS[currentPlayer]),
-    );
-  }
-  ghostMesh.material.map = ghostTextures.get(key);
-  ghostMesh.material.needsUpdate = true;
-  sticker.add(ghostMesh);
-  ghostMesh.visible = true;
+  const next = getGhostToken(selectedShapeId, currentPlayer);
+  if (ghostToken && ghostToken !== next) hideGhost();
+  ghostToken = next;
+  sticker.add(ghostToken);
+  ghostToken.visible = true;
 }
 
 /**
- * Put a shape token on a sticker, facing outward. The mesh is a child of the
- * sticker, so if the cube (or this cubie) rotates later, the shape goes with it.
+ * Put a 2.5D shape token on a sticker, facing outward. The token is a child
+ * of the sticker, so if the cube (or this cubie) rotates later, the shape
+ * goes with it.
  */
 function placeShape(sticker, shapeId, player) {
   sticker.userData.owner = player;
   sticker.userData.shape = shapeId;
+  sticker.userData.hp = SHAPES[shapeId].hp;
   paintSticker(sticker, hoveredSticker === sticker);
 
-  const texture = makeShapeIconTexture(shapeId, PLAYER_COLOR_CSS[player]);
-  const material = new THREE.MeshBasicMaterial({
-    map: texture,
-    transparent: true,
-    depthWrite: false,
-    toneMapped: false,
-  });
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(SHAPE_ICON_SIZE, SHAPE_ICON_SIZE),
-    material,
-  );
-  // A little off the sticker, along the sticker's outward +Z.
-  mesh.position.z = 0.012;
-  sticker.add(mesh);
+  if (sticker.userData.token) {
+    sticker.remove(sticker.userData.token);
+  }
+  const token = makeShapeToken(shapeId, player);
+  sticker.add(token);
+  sticker.userData.token = token;
+  setTokenHpPip(token, sticker.userData.hp === 1 && SHAPES[shapeId].hp > 1);
+  refreshElectric();
 }
 
-function endTurn() {
+function clearStickerMark(sticker) {
+  if (sticker.userData.token && sticker.userData.token.parent) {
+    sticker.remove(sticker.userData.token);
+  }
+  sticker.userData.token = null;
+  sticker.userData.owner = null;
+  sticker.userData.shape = null;
+  sticker.userData.hp = 0;
+  paintSticker(sticker, hoveredSticker === sticker);
+}
+
+function endTurn(options = {}) {
+  const redeal = options.redeal === true;
   selectedShapeId = null;
   const fromPlayer = currentPlayer;
   currentPlayer = 1 - currentPlayer;
+  if (redeal) dealOffer();
   updateTurnUi();
   renderHand({ from: fromPlayer, to: currentPlayer });
+}
+
+/**
+ * After a place or a finished twist: the opponent's Plus and Cross attack
+ * the player who just moved, then the turn and the space tint swap.
+ */
+async function finishMove(options = {}) {
+  if (inputLocked) return;
+  inputLocked = true;
+  hideGhost();
+  hideUnderAttack();
+  await runAttackPhase(currentPlayer, 1 - currentPlayer);
+  inputLocked = false;
+  endTurn({ redeal: options.redeal === true });
 }
 
 updateTurnUi();
@@ -1069,14 +1445,10 @@ function stickerAtPointer(event) {
  * square is hovered. Occupied squares do not change on hover.
  */
 function paintSticker(sticker, hovered) {
-  const owner = sticker.userData.owner;
-  const owned = owner === 0 || owner === 1;
-  sticker.material.color.copy(cellColorFor(sticker, hovered && !owned));
+  sticker.material.color.copy(cellColorFor(sticker, hovered));
 }
 
-/** If a ray hits a shape token, walk up to the sticker it sits on. */
-function stickerFromObject(object) {
-  let obj = object;
+function stickerFromObject(obj) {
   while (obj) {
     if (stickers.includes(obj)) return obj;
     obj = obj.parent;
@@ -1084,14 +1456,683 @@ function stickerFromObject(object) {
   return null;
 }
 
-function setHovered(sticker) {
-  if (hoveredSticker === sticker) return;
-  if (hoveredSticker) paintSticker(hoveredSticker, false);
-  hoveredSticker = sticker;
-  if (hoveredSticker) paintSticker(hoveredSticker, true);
-  updateGhost();
-  const canPlace = hoveredSticker && hoveredSticker.userData.owner === null;
+function setHovered(sticker, event) {
+  if (hoveredSticker !== sticker) {
+    if (hoveredSticker) paintSticker(hoveredSticker, false);
+    hoveredSticker = sticker;
+    if (hoveredSticker) paintSticker(hoveredSticker, true);
+    updateGhost();
+  }
+  const canPlace = hoveredSticker && hoveredSticker.userData.owner === null && selectedShapeId !== null;
   renderer.domElement.style.cursor = canPlace ? "pointer" : "default";
+  updateUnderAttackLabel(sticker, event);
+}
+
+// --- Adjacency, attacks, and electric rows ---------------------------------
+// Neighbors are computed from each sticker's world position and normal, so
+// they stay correct after a layer twist. Cardinal wraps across a cube edge
+// (the other sticker on the same cubie). A diagonal that would leave a
+// corner has no square, so it is skipped.
+
+const _tmpA = new THREE.Vector3();
+const _tmpB = new THREE.Vector3();
+const _tmpC = new THREE.Vector3();
+const _tmpD = new THREE.Vector3();
+const _tmpN = new THREE.Vector3();
+const _tmpM = new THREE.Vector3();
+const _tmpQ = new THREE.Quaternion();
+
+function stickerWorldPos(sticker, target) {
+  return sticker.getWorldPosition(target);
+}
+
+function stickerWorldNormal(sticker, target) {
+  target.set(0, 0, 1);
+  sticker.getWorldQuaternion(_tmpQ);
+  target.applyQuaternion(_tmpQ).normalize();
+  return target;
+}
+
+function cubieWorldPos(sticker, target) {
+  return sticker.parent.getWorldPosition(target);
+}
+
+let cardNeighbors = new Map();
+let diagNeighbors = new Map();
+
+function rebuildAdjacency() {
+  cardNeighbors = new Map();
+  diagNeighbors = new Map();
+  for (const s of stickers) {
+    cardNeighbors.set(s, []);
+    diagNeighbors.set(s, []);
+  }
+
+  const pos = stickers.map((s) => stickerWorldPos(s, new THREE.Vector3()));
+  const nor = stickers.map((s) => stickerWorldNormal(s, new THREE.Vector3()));
+  const cub = stickers.map((s) => cubieWorldPos(s, new THREE.Vector3()));
+
+  for (let i = 0; i < stickers.length; i++) {
+    for (let j = i + 1; j < stickers.length; j++) {
+      const dotN = nor[i].dot(nor[j]);
+      const dist = pos[i].distanceTo(pos[j]);
+      if (dotN > 0.85) {
+        // Same face.
+        if (Math.abs(dist - SPACING) < 0.2) {
+          cardNeighbors.get(stickers[i]).push(stickers[j]);
+          cardNeighbors.get(stickers[j]).push(stickers[i]);
+        } else if (Math.abs(dist - SPACING * Math.SQRT2) < 0.25) {
+          diagNeighbors.get(stickers[i]).push(stickers[j]);
+          diagNeighbors.get(stickers[j]).push(stickers[i]);
+        }
+      } else if (Math.abs(dotN) < 0.25) {
+        // Perpendicular faces.
+        if (stickers[i].parent === stickers[j].parent) {
+          // Wrap across a cube edge: both stickers sit on the same cubie.
+          cardNeighbors.get(stickers[i]).push(stickers[j]);
+          cardNeighbors.get(stickers[j]).push(stickers[i]);
+        } else {
+          const delta = _tmpA.copy(cub[j]).sub(cub[i]);
+          const cubDist = delta.length();
+          if (
+            Math.abs(cubDist - SPACING) < 0.2 &&
+            Math.abs(delta.dot(nor[i])) < 0.2 &&
+            Math.abs(delta.dot(nor[j])) < 0.2
+          ) {
+            // Diagonal wrap over a mid-edge. A corner's outward diagonal
+            // has no cubie one step along the shared edge, so it is skipped.
+            diagNeighbors.get(stickers[i]).push(stickers[j]);
+            diagNeighbors.get(stickers[j]).push(stickers[i]);
+          }
+        }
+      }
+    }
+  }
+}
+
+rebuildAdjacency();
+
+function isStraightCardinal(a, b, c) {
+  const na = stickerWorldNormal(a, new THREE.Vector3());
+  const nb = stickerWorldNormal(b, new THREE.Vector3());
+  const nc = stickerWorldNormal(c, new THREE.Vector3());
+  const ca = cubieWorldPos(a, new THREE.Vector3());
+  const cb = cubieWorldPos(b, new THREE.Vector3());
+  const cc = cubieWorldPos(c, new THREE.Vector3());
+  if (a.parent === b.parent) {
+    // a -> b wrapped onto b's face; keep walking away from a's face.
+    const expect = cb.clone().sub(na);
+    return cc.distanceTo(expect) < 0.25 && nb.dot(nc) > 0.85;
+  }
+  if (b.parent === c.parent) {
+    const expect = cb.clone().sub(nc);
+    return ca.distanceTo(expect) < 0.25 && na.dot(nb) > 0.85;
+  }
+  if (na.dot(nb) > 0.85 && nb.dot(nc) > 0.85) {
+    const pa = stickerWorldPos(a, new THREE.Vector3());
+    const pb = stickerWorldPos(b, new THREE.Vector3());
+    const pc = stickerWorldPos(c, new THREE.Vector3());
+    const v1 = pb.clone().sub(pa);
+    const v2 = pc.clone().sub(pb);
+    const denom = v1.length() * v2.length();
+    return denom > 1e-6 && v1.dot(v2) / denom > 0.85;
+  }
+  return false;
+}
+
+function unfoldPointOnto(src, dstFaceNormal, dstPos) {
+  // Rotate src's center 90° around the shared cube-edge into dst's plane.
+  const ns = stickerWorldNormal(src, new THREE.Vector3());
+  const nd = dstFaceNormal.clone().normalize();
+  if (ns.dot(nd) > 0.85) return stickerWorldPos(src, new THREE.Vector3());
+  const k = _tmpA.crossVectors(ns, nd);
+  if (k.lengthSq() < 1e-6) return stickerWorldPos(src, new THREE.Vector3());
+  k.normalize();
+  const half = SPACING + CUBIE_SIZE / 2; // 1.5 on a 3×3×3: the outer face plane
+  const ps = stickerWorldPos(src, new THREE.Vector3());
+  // Project onto the shared-edge line, then rotate the leftover 90°.
+  const pivot = k.clone().multiplyScalar(ps.dot(k)).addScaledVector(ns, half).addScaledVector(nd, half);
+  const rel = ps.clone().sub(pivot);
+  const rotated = _tmpB.copy(k).cross(rel);
+  return pivot.add(rotated);
+}
+
+function isStraightDiagonal(a, b, c) {
+  const nb = stickerWorldNormal(b, new THREE.Vector3());
+  const pb = stickerWorldPos(b, new THREE.Vector3());
+  const paU = unfoldPointOnto(a, nb, pb);
+  const pcU = unfoldPointOnto(c, nb, pb);
+  const v1 = pb.clone().sub(paU);
+  const v2 = pcU.clone().sub(pb);
+  const denom = v1.length() * v2.length();
+  return denom > 1e-6 && v1.dot(v2) / denom > 0.85;
+}
+
+function continueAlong(prev, cur, neighborMap, straightFn) {
+  const cands = neighborMap.get(cur) || [];
+  for (const nxt of cands) {
+    if (nxt === prev) continue;
+    if (straightFn(prev, cur, nxt)) return nxt;
+  }
+  return null;
+}
+
+function walkPath(start, first, neighborMap, straightFn) {
+  const path = [start, first];
+  let prev = start;
+  let cur = first;
+  for (let i = 0; i < 20; i++) {
+    const nxt = continueAlong(prev, cur, neighborMap, straightFn);
+    if (!nxt) return path;
+    if (nxt === start) return path; // closed loop (caller will wrap)
+    if (path.includes(nxt)) return path;
+    path.push(nxt);
+    prev = cur;
+    cur = nxt;
+  }
+  return path;
+}
+
+function collectLoops(neighborMap, straightFn, expectedLength) {
+  const loops = [];
+  const seen = new Set();
+  for (const start of stickers) {
+    for (const first of neighborMap.get(start) || []) {
+      const path = walkPath(start, first, neighborMap, straightFn);
+      if (path.length !== expectedLength) continue;
+      const closes =
+        continueAlong(path[path.length - 2], path[path.length - 1], neighborMap, straightFn) ===
+        path[0];
+      if (!closes) continue;
+      const key = path
+        .map((s) => stickers.indexOf(s))
+        .sort((a, b) => a - b)
+        .join(",");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      loops.push(path);
+    }
+  }
+  return loops;
+}
+
+function collectFaceDiagonals() {
+  // Bishop paths that run into a cube corner stop as a 3-sticker face diagonal.
+  const runs = [];
+  const seen = new Set();
+  for (const start of stickers) {
+    for (const first of diagNeighbors.get(start) || []) {
+      const path = walkPath(start, first, diagNeighbors, isStraightDiagonal);
+      if (path.length !== 3) continue;
+      const na = stickerWorldNormal(path[0], new THREE.Vector3());
+      const nb = stickerWorldNormal(path[1], new THREE.Vector3());
+      const nc = stickerWorldNormal(path[2], new THREE.Vector3());
+      if (na.dot(nb) < 0.85 || nb.dot(nc) < 0.85) continue;
+      const key = path
+        .map((s) => stickers.indexOf(s))
+        .sort((a, b) => a - b)
+        .join(",");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      runs.push(path);
+    }
+  }
+  return runs;
+}
+
+let straightBelts = [];
+let diagonalBelts = [];
+let faceDiagonals = [];
+
+function rebuildBelts() {
+  rebuildAdjacency();
+  straightBelts = collectLoops(cardNeighbors, isStraightCardinal, 12);
+  diagonalBelts = collectLoops(diagNeighbors, isStraightDiagonal, 9);
+  faceDiagonals = collectFaceDiagonals();
+}
+
+rebuildBelts();
+
+function attackTargetsFor(sticker) {
+  const shape = sticker.userData.shape;
+  if (shape === "plus") return cardNeighbors.get(sticker) || [];
+  if (shape === "cross") return diagNeighbors.get(sticker) || [];
+  return [];
+}
+
+/** How many of the opponent's attackers would hit this square next phase. */
+function underAttackCount(sticker) {
+  if (!sticker) return 0;
+  const victim = currentPlayer;
+  if (sticker.userData.owner !== victim) return 0;
+  const enemy = 1 - victim;
+  let n = 0;
+  for (const other of stickers) {
+    if (other.userData.owner !== enemy) continue;
+    const shape = other.userData.shape;
+    if (shape !== "plus" && shape !== "cross") continue;
+    if (attackTargetsFor(other).includes(sticker)) n += 1;
+  }
+  return n;
+}
+
+function hideUnderAttack() {
+  underAttackEl.hidden = true;
+}
+
+function updateUnderAttackLabel(sticker, event) {
+  if (!sticker || inputLocked || activeTwist !== null) {
+    hideUnderAttack();
+    return;
+  }
+  const n = underAttackCount(sticker);
+  if (n < 1) {
+    hideUnderAttack();
+    return;
+  }
+  underAttackEl.hidden = false;
+  underAttackEl.textContent = "Under attack ×" + n;
+  if (event) {
+    underAttackEl.style.left = event.clientX + "px";
+    underAttackEl.style.top = event.clientY + "px";
+  }
+}
+
+// --- Electric lines ---------------------------------------------------------
+// Any run of 3 or more of one player's marks in a row (wrapping on a belt)
+// gets a glow on each mark and a zig-zag bolt between neighbors. This is
+// only a visual for now; the game does not end yet.
+
+const electricRuns = []; // { player, stickers: Sticker[] }
+
+function runsOnPath(path, wrap) {
+  const n = path.length;
+  if (n < 3) return;
+  const owners = path.map((s) => s.userData.owner);
+  const takeRun = (start, length, player) => {
+    const cells = [];
+    for (let k = 0; k < length; k++) cells.push(path[(start + k) % n]);
+    electricRuns.push({ player, stickers: cells });
+  };
+  if (wrap) {
+    // Flatten the circular path so a run that crosses the seam is one run.
+    let shift = 0;
+    if (owners[0] !== null && owners[0] === owners[n - 1]) {
+      while (shift < n && owners[shift] === owners[0]) shift += 1;
+    }
+    let i = 0;
+    while (i < n) {
+      const idx = (shift + i) % n;
+      const p = owners[idx];
+      if (p !== 0 && p !== 1) {
+        i += 1;
+        continue;
+      }
+      let len = 1;
+      while (len < n - i && owners[(shift + i + len) % n] === p) len += 1;
+      if (len >= 3) takeRun((shift + i) % n, len, p);
+      i += len;
+    }
+  } else {
+    let i = 0;
+    while (i < n) {
+      const p = owners[i];
+      if (p !== 0 && p !== 1) {
+        i += 1;
+        continue;
+      }
+      let len = 1;
+      while (i + len < n && owners[i + len] === p) len += 1;
+      if (len >= 3) takeRun(i, len, p);
+      i += len;
+    }
+  }
+}
+
+function refreshElectric() {
+  electricRuns.length = 0;
+  for (const belt of straightBelts) runsOnPath(belt, true);
+  for (const belt of diagonalBelts) runsOnPath(belt, true);
+  for (const path of faceDiagonals) runsOnPath(path, false);
+  rebuildElectricMeshes();
+}
+
+const _boltMats = [
+  new THREE.MeshBasicMaterial({
+    color: PLAYER_COLORS[0],
+    toneMapped: false,
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+  }),
+  new THREE.MeshBasicMaterial({
+    color: PLAYER_COLORS[1],
+    toneMapped: false,
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+  }),
+];
+
+function clearElectricMeshes() {
+  while (electricGroup.children.length) {
+    const child = electricGroup.children[0];
+    electricGroup.remove(child);
+    if (child.geometry) child.geometry.dispose();
+  }
+}
+
+function boltPoint(sticker, target) {
+  stickerWorldPos(sticker, target);
+  stickerWorldNormal(sticker, _tmpN);
+  return target.addScaledVector(_tmpN, SHAPE_LIFT + SHAPE_DEPTH + 0.08);
+}
+
+function makeZigZagGeometry(start, end, mid, width, phase) {
+  const points = [];
+  const path = mid ? [start, mid, end] : [start, end];
+  const segs = mid ? 8 : 6;
+  // Build a polyline, then a thin rectangular ribbon along it.
+  const line = [];
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i];
+    const b = path[i + 1];
+    const steps = segs;
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps;
+      const p = a.clone().lerp(b, t);
+      const dir = b.clone().sub(a);
+      if (dir.lengthSq() < 1e-8) continue;
+      dir.normalize();
+      // A sideways zig-zag, plus a little outward so it sits off the cube.
+      const side = _tmpC.copy(dir).cross(_tmpN.set(0, 1, 0));
+      if (side.lengthSq() < 1e-6) side.crossVectors(dir, _tmpD.set(1, 0, 0));
+      side.normalize();
+      const zig = Math.sin((t + i + phase) * Math.PI * 4) * 0.045;
+      p.addScaledVector(side, zig);
+      line.push(p);
+    }
+  }
+  line.push(end.clone());
+  return lineToRibbon(line, width);
+}
+
+function lineToRibbon(line, width) {
+  if (line.length < 2) return new THREE.BufferGeometry();
+  const positions = [];
+  const half = width / 2;
+  for (let i = 0; i < line.length; i++) {
+    const prev = line[Math.max(0, i - 1)];
+    const next = line[Math.min(line.length - 1, i + 1)];
+    const dir = next.clone().sub(prev);
+    if (dir.lengthSq() < 1e-8) dir.set(0, 1, 0);
+    dir.normalize();
+    const side = _tmpC.copy(dir).cross(_tmpD.copy(line[i]).normalize());
+    if (side.lengthSq() < 1e-6) side.crossVectors(dir, new THREE.Vector3(0, 1, 0));
+    side.normalize().multiplyScalar(half);
+    const a = line[i].clone().add(side);
+    const b = line[i].clone().sub(side);
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
+  }
+  const indices = [];
+  for (let i = 0; i < line.length - 1; i++) {
+    const i0 = i * 2;
+    indices.push(i0, i0 + 1, i0 + 2, i0 + 1, i0 + 3, i0 + 2);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function sharedEdgeBend(a, b) {
+  // If the two stickers sit on different faces, bend the bolt at the cube edge
+  // so it doesn't cut through the cube.
+  const na = stickerWorldNormal(a, new THREE.Vector3());
+  const nb = stickerWorldNormal(b, new THREE.Vector3());
+  if (na.dot(nb) > 0.85) return null;
+  const pa = stickerWorldPos(a, new THREE.Vector3());
+  const pb = stickerWorldPos(b, new THREE.Vector3());
+  const mid = pa.clone().add(pb).multiplyScalar(0.5);
+  mid.add(na).add(nb).addScaledVector(na, 0.05).addScaledVector(nb, 0.05);
+  // Push the bend just outside the shared edge.
+  const out = na.clone().add(nb).normalize();
+  mid.copy(pa).add(pb).multiplyScalar(0.5).addScaledVector(out, 0.28);
+  return mid;
+}
+
+function rebuildElectricMeshes() {
+  clearElectricMeshes();
+  for (const run of electricRuns) {
+    const mats = _boltMats[run.player];
+    for (let i = 0; i < run.stickers.length - 1; i++) {
+      const a = run.stickers[i];
+      const b = run.stickers[i + 1];
+      const pa = boltPoint(a, new THREE.Vector3());
+      const pb = boltPoint(b, new THREE.Vector3());
+      const mid = sharedEdgeBend(a, b);
+      const mesh = new THREE.Mesh(makeZigZagGeometry(pa, pb, mid, 0.035, i * 0.3), mats);
+      mesh.renderOrder = 3;
+      mesh.raycast = () => {};
+      mesh.userData = { a, b, mid, player: run.player, phase: i * 0.3 };
+      electricGroup.add(mesh);
+    }
+    // Soft halo rings sitting just above each marked square in the run.
+    for (const sticker of run.stickers) {
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.3, 0.018, 6, 20),
+        new THREE.MeshBasicMaterial({
+          color: PLAYER_COLORS[run.player],
+          toneMapped: false,
+          transparent: true,
+          opacity: 0.7,
+          depthWrite: false,
+        }),
+      );
+      ring.raycast = () => {};
+      ring.userData = { kind: "glow", sticker, player: run.player };
+      electricGroup.add(ring);
+    }
+  }
+}
+
+function updateElectricFx(time) {
+  for (const child of electricGroup.children) {
+    const data = child.userData;
+    if (data.kind === "glow" && data.sticker) {
+      const sticker = data.sticker;
+      stickerWorldPos(sticker, child.position);
+      stickerWorldNormal(sticker, _tmpN);
+      child.position.addScaledVector(_tmpN, SHAPE_LIFT + SHAPE_DEPTH + 0.05);
+      // Face the ring outward with the sticker.
+      child.quaternion.copy(sticker.getWorldQuaternion(_tmpQ));
+      const pulse = 0.85 + 0.15 * Math.sin(time * 8 + child.position.x * 3);
+      child.scale.setScalar(pulse);
+      if (child.material) child.material.opacity = 0.45 + 0.35 * (0.5 + 0.5 * Math.sin(time * 10));
+    } else if (data.a && data.b) {
+      const pa = boltPoint(data.a, new THREE.Vector3());
+      const pb = boltPoint(data.b, new THREE.Vector3());
+      const mid = sharedEdgeBend(data.a, data.b);
+      const flicker = (time * 6 + data.phase) % 1;
+      child.geometry.dispose();
+      child.geometry = makeZigZagGeometry(pa, pb, mid, 0.032, data.phase + time * 3);
+      if (child.material) child.material.opacity = 0.7 + 0.3 * Math.abs(Math.sin(time * 14 + data.phase));
+    }
+  }
+}
+
+// --- Attack phase -----------------------------------------------------------
+const ATTACK_MS = 520;
+const ATTACK_STAGGER = 180;
+
+function easeInOut(t) {
+  return t * t * (3 - 2 * t);
+}
+
+function flashSticker(sticker, color, duration) {
+  const start = performance.now();
+  const from = sticker.material.color.clone();
+  const to = color.clone();
+  function frame(now) {
+    const u = Math.min(1, (now - start) / duration);
+    const pulse = u < 0.35 ? u / 0.35 : 1 - (u - 0.35) / 0.65;
+    sticker.material.color.copy(from).lerp(to, pulse);
+    if (u < 1) requestAnimationFrame(frame);
+    else paintSticker(sticker, hoveredSticker === sticker);
+  }
+  requestAnimationFrame(frame);
+}
+
+function shakeToken(token, duration) {
+  const start = performance.now();
+  const baseX = 0;
+  const baseY = 0;
+  function frame(now) {
+    const u = Math.min(1, (now - start) / duration);
+    const amp = (1 - u) * 0.035;
+    token.position.x = baseX + (Math.random() - 0.5) * 2 * amp;
+    token.position.y = baseY + (Math.random() - 0.5) * 2 * amp;
+    if (u < 1) requestAnimationFrame(frame);
+    else {
+      token.position.x = 0;
+      token.position.y = 0;
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+function popDestroy(sticker) {
+  return new Promise((resolve) => {
+    const token = sticker.userData.token;
+    if (!token) {
+      clearStickerMark(sticker);
+      resolve();
+      return;
+    }
+    token.userData.animating = true;
+    const start = performance.now();
+    const duration = 280;
+    function frame(now) {
+      const u = Math.min(1, (now - start) / duration);
+      if (u < 0.28) {
+        const s = 1 + 0.35 * (u / 0.28);
+        token.scale.setScalar(s);
+      } else {
+        const v = (u - 0.28) / 0.72;
+        const s = Math.max(0.001, 1.35 * (1 - v) * (1 - v));
+        token.scale.setScalar(s);
+        token.rotation.z = v * 0.6;
+      }
+      if (u < 1) requestAnimationFrame(frame);
+      else {
+        clearStickerMark(sticker);
+        resolve();
+      }
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+/**
+ * Play one attacker's motion, apply its hits at the slam, and resolve
+ * when its animation (and any destroy pops it caused) are done.
+ */
+function animateAttacker(attacker, victimPlayer) {
+  return new Promise((resolve) => {
+    const token = attacker.userData.token;
+    const targets = attackTargetsFor(attacker).filter((s) => s.userData.owner === victimPlayer);
+    if (!token) {
+      resolve();
+      return;
+    }
+    token.userData.animating = true;
+    const start = performance.now();
+    let slammed = false;
+    const pending = [];
+
+    function frame(now) {
+      const u = Math.min(1, (now - start) / ATTACK_MS);
+      // 0–0.4: lift and size up. 0.4–0.55: slam. 0.55–1: settle.
+      let lift = 0;
+      let scale = 1;
+      if (u < 0.4) {
+        const t = easeInOut(u / 0.4);
+        lift = 0.22 * t;
+        scale = 1 + 0.22 * t;
+      } else if (u < 0.55) {
+        const t = (u - 0.4) / 0.15;
+        lift = 0.22 * (1 - t);
+        scale = 1.22 - 0.28 * t; // a little squash on impact
+      } else {
+        const t = easeInOut((u - 0.55) / 0.45);
+        lift = 0;
+        scale = 0.94 + 0.06 * t;
+      }
+      token.userData.liftMul = lift;
+      token.userData.scaleMul = scale;
+      token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2 + lift;
+      token.scale.setScalar(scale);
+
+      if (!slammed && u >= 0.45) {
+        slammed = true;
+        for (const target of targets) {
+          flashSticker(target, PLAYER_COLORS[attacker.userData.owner], 260);
+          if (target.userData.token) shakeToken(target.userData.token, 220);
+          if (target.userData.owner !== victimPlayer) continue;
+          target.userData.hp -= 1;
+          if (target.userData.token) {
+            setTokenHpPip(target.userData.token, target.userData.hp === 1 && SHAPES[target.userData.shape]?.hp > 1);
+          }
+          if (target.userData.hp <= 0) pending.push(popDestroy(target));
+        }
+        refreshElectric();
+      }
+
+      if (u < 1) {
+        requestAnimationFrame(frame);
+      } else {
+        token.userData.liftMul = 0;
+        token.userData.scaleMul = 1;
+        token.userData.animating = false;
+        token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2;
+        token.scale.setScalar(1);
+        Promise.all(pending).then(() => {
+          refreshElectric();
+          resolve();
+        });
+      }
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+/**
+ * The opponent's Plus and Cross all strike the player who just moved.
+ * Attackers can overlap slightly (each starts 180ms after the last).
+ */
+async function runAttackPhase(victimPlayer, attackerPlayer) {
+  rebuildBelts();
+  const attackers = stickers.filter(
+    (s) =>
+      s.userData.owner === attackerPlayer &&
+      (s.userData.shape === "plus" || s.userData.shape === "cross"),
+  );
+  if (attackers.length === 0) {
+    refreshElectric();
+    return;
+  }
+  const runs = attackers.map(
+    (attacker, i) =>
+      new Promise((resolve) => {
+        setTimeout(() => {
+          animateAttacker(attacker, victimPlayer).then(resolve);
+        }, i * ATTACK_STAGGER);
+      }),
+  );
+  await Promise.all(runs);
+  rebuildBelts();
+  refreshElectric();
 }
 
 // --- Twisting a layer -------------------------------------------------------
@@ -1108,7 +2149,6 @@ const FACE_NORMALS = [
   { face: "top", normal: new THREE.Vector3(0, 1, 0) },
   { face: "bottom", normal: new THREE.Vector3(0, -1, 0) },
 ];
-
 
 /** Round a vector to the nearest axis direction, e.g. (0.98, 0.1, 0) -> (1, 0, 0). */
 function snapToAxis(vector) {
@@ -1145,8 +2185,9 @@ function worldToScreen(point) {
  *    along dragDir. The right-hand rule gives the direction for +angles.
  *  - screenDir: which way dragDir points on the screen (unit vector). The
  *    drag distance along it becomes the twist angle.
- *  - radPerPx: about 90 degrees per cell of screen distance, i.e. per
- *    1/3 of the cube's screen size, so the grabbed square follows the finger.
+ *  - radPerPx: about 90 degrees per (cell of screen distance × stiffness),
+ *    so the layer turns more slowly than the finger and a short flick stays
+ *    well under the 60° finish line.
  */
 function computeTwist(cubie, normal, dragX, dragY) {
   const drag = new THREE.Vector2(dragX, dragY);
@@ -1182,7 +2223,7 @@ function computeTwist(cubie, normal, dragX, dragY) {
     axis,
     cubies,
     screenDir: best.unit.clone().multiplyScalar(sign),
-    radPerPx: Math.PI / 2 / Math.max(best.cellPx, 20),
+    radPerPx: Math.PI / 2 / (Math.max(best.cellPx, 20) * TWIST_STIFFNESS),
   };
 }
 
@@ -1222,12 +2263,13 @@ function dragTwist(dragX, dragY) {
 }
 
 /**
- * Finger lifted. From 45 degrees on the turn completes (animate to +-90);
+ * Finger lifted. From 60 degrees on, the turn completes (animate to +-90);
  * below that the layer springs back to 0 and the turn is NOT used up.
+ * Only the angle at release counts — a fast flick does not add extra spin.
  * `cancel` forces the spring-back (e.g. a second finger touched the screen).
  */
 function releaseTwist(cancel = false) {
-  const commit = !cancel && Math.abs(activeTwist.angle) >= Math.PI / 4;
+  const commit = !cancel && Math.abs(activeTwist.angle) >= TWIST_COMMIT_ANGLE;
   activeTwist.settle = {
     from: activeTwist.angle,
     to: commit ? Math.sign(activeTwist.angle) * (Math.PI / 2) : 0,
@@ -1279,8 +2321,8 @@ function finishTwist(commit) {
 
   if (commit) {
     refreshStickers();
-    // A completed twist spends the whole turn.
-    endTurn();
+    // A completed twist spends the whole turn. Offers stay the same.
+    finishMove({ redeal: false });
   }
 }
 
@@ -1306,6 +2348,8 @@ function refreshStickers() {
   // Face shading depends on the face, so repaint everything.
   hoveredSticker = null;
   for (const sticker of stickers) paintSticker(sticker, false);
+  rebuildBelts();
+  refreshElectric();
 }
 
 // --- Pointer gestures -------------------------------------------------------
@@ -1313,12 +2357,13 @@ function refreshStickers() {
 //   move less than TWIST_THRESHOLD, then release -> a click (place a shape)
 //   move farther -> a twist (once).
 // Left-drag on empty space does nothing. Right-drag (or two fingers) looks
-// around, handled by OrbitControls. We listen on the canvas and capture the
-// pointer for the whole left-drag so the twist still gets move/up events
-// even if the cursor leaves the canvas (and so OrbitControls cannot steal
-// the gesture).
+// around, handled by our own trackball. We listen on the canvas and capture
+// the pointer for the whole left-drag so the twist still gets move/up events
+// even if the cursor leaves the canvas.
 
 let gesture = null;
+let lookGesture = null; // right-drag, middle-drag, or two-finger touch
+const pointerPos = new Map();
 
 /**
  * What is under the pointer on the cube? Prefer a sticker (needed to place
@@ -1369,9 +2414,19 @@ function endGesture() {
   }
 }
 
+function endLookGesture() {
+  if (lookGesture !== null) {
+    for (const id of lookGesture.pointerIds || []) releaseGesturePointer(id);
+    lookGesture = null;
+  }
+  lookDragging = false;
+}
+
 renderer.domElement.addEventListener("pointerdown", (event) => {
+  pointerPos.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
   // A second finger should cancel a pending (not-yet-fired) twist so
-  // OrbitControls can take over with two-finger orbit/zoom.
+  // two-finger look / pinch can take over.
   if (event.pointerType === "touch" && event.isPrimary === false) {
     if (gesture !== null) {
       if (gesture.twisted && activeTwist !== null && activeTwist.settle === null) {
@@ -1379,10 +2434,42 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
       }
       endGesture();
     }
+    // Start a two-finger look if we now have two tracked touches.
+    const ids = [...pointerPos.keys()];
+    if (ids.length >= 2 && lookGesture === null) {
+      const a = pointerPos.get(ids[0]);
+      const b = pointerPos.get(ids[1]);
+      lookGesture = {
+        type: "touch",
+        pointerIds: ids.slice(0, 2),
+        lastMidX: (a.x + b.x) / 2,
+        lastMidY: (a.y + b.y) / 2,
+        lastDist: Math.hypot(a.x - b.x, a.y - b.y),
+      };
+      lookDragging = true;
+      lookSpinAngle = 0;
+    }
     return;
   }
+
+  // Right-drag: free look. Middle-drag: dolly / zoom.
+  if (event.button === 2 || event.button === 1) {
+    if (inputLocked && event.button === 1) return;
+    renderer.domElement.setPointerCapture(event.pointerId);
+    lookGesture = {
+      type: event.button === 2 ? "rotate" : "dolly",
+      pointerIds: [event.pointerId],
+      lastX: event.clientX,
+      lastY: event.clientY,
+    };
+    lookDragging = true;
+    lookSpinAngle = 0;
+    return;
+  }
+
   // Only the primary button (left mouse or one finger) starts a twist/place.
   if (event.button !== 0) return;
+  if (inputLocked) return;
   if (activeTwist !== null) return;
 
   const hit = hitOnCube(event);
@@ -1401,7 +2488,52 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
 });
 
 renderer.domElement.addEventListener("pointermove", (event) => {
+  if (pointerPos.has(event.pointerId)) {
+    pointerPos.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  }
+
+  if (lookGesture !== null) {
+    if (lookGesture.type === "rotate" && event.pointerId === lookGesture.pointerIds[0]) {
+      const dx = event.clientX - lookGesture.lastX;
+      const dy = event.clientY - lookGesture.lastY;
+      lookGesture.lastX = event.clientX;
+      lookGesture.lastY = event.clientY;
+      const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
+      orbitCameraBy(-dx * perPixel, -dy * perPixel);
+      return;
+    }
+    if (lookGesture.type === "dolly" && event.pointerId === lookGesture.pointerIds[0]) {
+      const dy = event.clientY - lookGesture.lastY;
+      lookGesture.lastY = event.clientY;
+      lookGesture.lastX = event.clientX;
+      zoomCameraBy(Math.exp(dy * PINCH_ZOOM_PER_PX));
+      return;
+    }
+    if (lookGesture.type === "touch") {
+      const ids = lookGesture.pointerIds;
+      if (!ids.every((id) => pointerPos.has(id))) return;
+      const a = pointerPos.get(ids[0]);
+      const b = pointerPos.get(ids[1]);
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const perPixel = (2 * Math.PI) / renderer.domElement.clientHeight;
+      orbitCameraBy(
+        -(midX - lookGesture.lastMidX) * perPixel,
+        -(midY - lookGesture.lastMidY) * perPixel,
+      );
+      if (lookGesture.lastDist > 1 && dist > 1) {
+        zoomCameraBy(lookGesture.lastDist / dist);
+      }
+      lookGesture.lastMidX = midX;
+      lookGesture.lastMidY = midY;
+      lookGesture.lastDist = dist;
+      return;
+    }
+  }
+
   if (gesture !== null && event.pointerId === gesture.pointerId) {
+    if (inputLocked) return;
     const dx = event.clientX - gesture.startX;
     const dy = event.clientY - gesture.startY;
     if (gesture.twisted) {
@@ -1422,11 +2554,22 @@ renderer.domElement.addEventListener("pointermove", (event) => {
   }
 
   // Hover tint only while idle (not mid-gesture or mid-twist).
-  if (gesture !== null || activeTwist !== null) return;
-  setHovered(stickerAtPointer(event));
+  if (gesture !== null || activeTwist !== null || lookGesture !== null) return;
+  setHovered(stickerAtPointer(event), event);
 });
 
 renderer.domElement.addEventListener("pointerup", (event) => {
+  pointerPos.delete(event.pointerId);
+
+  if (lookGesture !== null && lookGesture.pointerIds.includes(event.pointerId)) {
+    if (lookGesture.type === "touch") {
+      lookGesture.pointerIds = lookGesture.pointerIds.filter((id) => id !== event.pointerId);
+      if (lookGesture.pointerIds.length < 2) endLookGesture();
+    } else {
+      endLookGesture();
+    }
+  }
+
   if (gesture === null || event.pointerId !== gesture.pointerId) return;
   const { sticker, twisted } = gesture;
   endGesture();
@@ -1436,16 +2579,21 @@ renderer.domElement.addEventListener("pointerup", (event) => {
     if (activeTwist !== null && activeTwist.settle === null) releaseTwist();
     return;
   }
-  // No input while a layer is turning, and nothing to place without a card.
-  if (activeTwist !== null || selectedShapeId === null) return;
+  // No input while a layer is turning or an attack is playing, and
+  // nothing to place without a card.
+  if (inputLocked || activeTwist !== null || selectedShapeId === null) return;
   // Occupied squares (or a press that only hit a cubie body) cannot be placed on.
   if (!sticker || sticker.userData.owner !== null) return;
 
   placeShape(sticker, selectedShapeId, currentPlayer);
-  endTurn();
+  finishMove({ redeal: true });
 });
 
 renderer.domElement.addEventListener("pointercancel", (event) => {
+  pointerPos.delete(event.pointerId);
+  if (lookGesture !== null && lookGesture.pointerIds.includes(event.pointerId)) {
+    endLookGesture();
+  }
   if (gesture === null || event.pointerId !== gesture.pointerId) return;
   if (gesture.twisted && activeTwist !== null && activeTwist.settle === null) {
     releaseTwist(true);
@@ -1461,6 +2609,17 @@ renderer.domElement.addEventListener("pointerleave", () => {
 // --- Animation loop ---------------------------------------------------------
 const clock = new THREE.Clock();
 
+function updateShapeBobs(time) {
+  for (const sticker of stickers) {
+    const token = sticker.userData.token;
+    if (!token || token.userData.animating) continue;
+    const phase = token.userData.bobPhase || 0;
+    const breathe = 1 + SHAPE_BOB_SCALE * Math.sin(time * SHAPE_BOB_SPEED + phase);
+    token.scale.setScalar(breathe);
+    token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2 + 0.012 * Math.sin(time * SHAPE_BOB_SPEED + phase);
+  }
+}
+
 function animate() {
   requestAnimationFrame(animate);
   const time = clock.getElapsedTime();
@@ -1470,10 +2629,125 @@ function animate() {
   starGroup.rotation.y = time * 0.004;
   starGroup.rotation.x = time * 0.0015;
 
+  updateLookDamping();
   updateTwist(performance.now());
-  controls.update();
+  updateShapeBobs(time);
+  updateElectricFx(time);
   placeSpaceHalo();
   renderer.render(scene, camera);
 }
 
 animate();
+
+// Optional helpers used by the headless tests. They are inert unless the
+// page is opened with ?test=1, so a regular play session is unchanged.
+if (new URLSearchParams(location.search).has("test")) {
+  window.__ttt = {
+    THREE,
+    camera,
+    renderer,
+    scene,
+    stickers,
+    SHAPES,
+    PLAYER_COLORS,
+    PLAYER_COLOR_CSS,
+    TWIST_THRESHOLD,
+    TWIST_STIFFNESS,
+    TWIST_COMMIT_ANGLE,
+    LOOK_MIN_DISTANCE,
+    LOOK_MAX_DISTANCE,
+    GHOST_OPACITY,
+    get currentPlayer() {
+      return currentPlayer;
+    },
+    set currentPlayer(value) {
+      currentPlayer = value;
+      updateTurnUi();
+    },
+    get selectedShapeId() {
+      return selectedShapeId;
+    },
+    set selectedShapeId(value) {
+      selectedShapeId = value;
+    },
+    get offeredIds() {
+      return offeredIds.slice();
+    },
+    get inputLocked() {
+      return inputLocked;
+    },
+    get activeTwist() {
+      return activeTwist;
+    },
+    dealOffer,
+    renderHand,
+    placeShape,
+    finishMove,
+    endTurn,
+    rebuildBelts,
+    refreshElectric,
+    underAttackCount,
+    attackTargetsFor,
+    get cardNeighbors() {
+      return cardNeighbors;
+    },
+    get diagNeighbors() {
+      return diagNeighbors;
+    },
+    get straightBelts() {
+      return straightBelts;
+    },
+    get diagonalBelts() {
+      return diagonalBelts;
+    },
+    get faceDiagonals() {
+      return faceDiagonals;
+    },
+    get electricRuns() {
+      return electricRuns;
+    },
+    orbitCameraBy,
+    zoomCameraBy,
+    lookTarget,
+    stopLook() {
+      lookSpinAngle = 0;
+      lookDragging = false;
+    },
+    resetCamera() {
+      lookSpinAngle = 0;
+      lookDragging = false;
+      camera.position.set(5.9, 4.5, 7.05);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(lookTarget);
+    },
+    runAttackPhase,
+    setHovered,
+        showUnderAttack(sticker, x, y) {
+          updateUnderAttackLabel(sticker, { clientX: x, clientY: y });
+        },
+        clearBoard() {
+      for (const sticker of stickers) clearStickerMark(sticker);
+      rebuildBelts();
+      refreshElectric();
+    },
+    hideGhost,
+    updateGhost,
+    buildHand,
+    stickerAt(face, row, col) {
+      return stickers.find(
+        (s) => s.userData.face === face && s.userData.row === row && s.userData.col === col,
+      );
+    },
+    snapshot() {
+      return stickers.map((s) => ({
+        face: s.userData.face,
+        row: s.userData.row,
+        col: s.userData.col,
+        owner: s.userData.owner,
+        shape: s.userData.shape,
+        hp: s.userData.hp,
+      }));
+    },
+  };
+}
+
