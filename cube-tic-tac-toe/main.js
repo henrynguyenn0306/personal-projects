@@ -2113,39 +2113,80 @@ function boltEdgePoint(a, b) {
   return edge.addScaledVector(na, BOLT_LIFT).addScaledVector(nb, BOLT_LIFT);
 }
 
-/** Zig-zag points from `from` to `to`, wiggling sideways within the face (normal `up`). */
-function zigZagSegment(out, from, to, up, phase, skipFirst) {
-  const dir = to.clone().sub(from);
-  const length = dir.length();
-  if (length < 1e-6) return;
-  dir.divideScalar(length);
-  const side = dir.clone().cross(up).normalize();
-  const steps = Math.max(4, Math.round(length / 0.11));
-  for (let s = skipFirst ? 1 : 0; s <= steps; s++) {
-    const k = s / steps;
-    const p = from.clone().lerp(to, k);
-    // Wiggle fades to nothing at both ends, so joints stay clean.
-    const wave = Math.sin((k * length * 9 + phase) * 1.0) * Math.sin(k * Math.PI);
-    p.addScaledVector(side, wave * BOLT_ZIG);
-    out.push(p);
+const BOLT_BEND_RADIUS = 0.2; // how far before/after the edge the rounded bend starts
+const BOLT_BEND_STEPS = 9; // points along the rounded bend
+
+/**
+ * A clean (no jitter) path from pa to pb. When the marks are on different
+ * faces, it runs through the shared edge point `edge` but rounds the corner
+ * with a quadratic curve (edge = control point). The curve stays above both
+ * faces, so it never dips into the cube frame. Each point also carries the
+ * face normal ("up") it is hovering over, which the jitter uses.
+ */
+function cleanBoltPath(pa, edge, pb, na, nb) {
+  const pts = [];
+  const ups = [];
+  const addLeg = (from, to, up, skipFirst) => {
+    const len = from.distanceTo(to);
+    const steps = Math.max(1, Math.round(len / 0.09));
+    for (let i = skipFirst ? 1 : 0; i <= steps; i++) {
+      pts.push(from.clone().lerp(to, i / steps));
+      ups.push(up.clone());
+    }
+  };
+  if (!edge) {
+    addLeg(pa, pb, na, false);
+    return { pts, ups };
   }
+  const lenA = pa.distanceTo(edge);
+  const lenB = pb.distanceTo(edge);
+  // The bend never takes more than 45% of either leg, and never so much that
+  // it would sink below the face (the curve dips by about r/4 of the lift).
+  const r = Math.min(BOLT_BEND_RADIUS, lenA * 0.45, lenB * 0.45, BOLT_LIFT * 0.8);
+  const A = edge.clone().add(pa.clone().sub(edge).setLength(r));
+  const B = edge.clone().add(pb.clone().sub(edge).setLength(r));
+  addLeg(pa, A, na, false);
+  for (let i = 1; i <= BOLT_BEND_STEPS; i++) {
+    const k = i / (BOLT_BEND_STEPS + 1);
+    // Quadratic Bezier A -> edge -> B.
+    const p = A.clone().multiplyScalar((1 - k) * (1 - k))
+      .addScaledVector(edge, 2 * (1 - k) * k)
+      .addScaledVector(B, k * k);
+    pts.push(p);
+    ups.push(na.clone().lerp(nb, k).normalize());
+  }
+  addLeg(B, pb, nb, false);
+  return { pts, ups };
 }
 
-/** The full bolt path between two neighboring marks, bending over a shared edge. */
+/** The full bolt path between two neighboring marks: a smooth bend over a shared edge, with zig-zag jitter. */
 function boltPolyline(a, b, phase) {
   const pa = boltPoint(a, new THREE.Vector3());
   const pb = boltPoint(b, new THREE.Vector3());
   const edge = boltEdgePoint(a, b);
   const na = stickerWorldNormal(a, new THREE.Vector3());
   const nb = stickerWorldNormal(b, new THREE.Vector3());
-  const points = [];
-  if (edge) {
-    zigZagSegment(points, pa, edge, na, phase, false);
-    zigZagSegment(points, edge, pb, nb, phase + 1.7, true);
-  } else {
-    zigZagSegment(points, pa, pb, na, phase, false);
+  const { pts, ups } = cleanBoltPath(pa, edge, pb, na, nb);
+  const n = pts.length;
+  // Distance along the path, so the jitter has the same wavelength everywhere.
+  const along = [0];
+  for (let i = 1; i < n; i++) along.push(along[i - 1] + pts[i].distanceTo(pts[i - 1]));
+  const total = along[n - 1] || 1;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const tan = pts[Math.min(n - 1, i + 1)].clone().sub(pts[Math.max(0, i - 1)]).normalize();
+    const side = tan.cross(ups[i]);
+    if (side.lengthSq() < 1e-8) {
+      out.push(pts[i]);
+      continue;
+    }
+    side.normalize();
+    // The wiggle fades to nothing at both ends, so joints stay clean.
+    const k = along[i] / total;
+    const wave = Math.sin(along[i] * 9 + phase) * Math.sin(k * Math.PI);
+    out.push(pts[i].clone().addScaledVector(side, wave * BOLT_ZIG));
   }
-  return points;
+  return out;
 }
 
 /** A round tube along a polyline (parallel-transported frames, so no twisting). */
@@ -2278,7 +2319,6 @@ const ATTACK_HIT = 0.8; // the hit lands here, when the spin ends
 const ATTACK_SPIN_TURNS = 1.25; // Plus and Cross look the same every quarter turn
 const ATTACK_PAUSE_MS = 200; // short breather before the next attacker
 const BATTLE_CAM_MS = 400; // camera fly-to / fly-back time
-const BATTLE_CLOSER = 0.82; // battle camera distance, as a share of the player's
 
 // --- Particles (flat cartoon bursts, pooled, unlit) -------------------------
 const PARTICLE_POOL_SIZE = 96;
@@ -2620,38 +2660,88 @@ function isLiveAttacker(sticker, player) {
   );
 }
 
-const _framePos = new THREE.Vector3();
-const _frameDir = new THREE.Vector3();
 const _frameN = new THREE.Vector3();
+const _framePoint = new THREE.Vector3();
+// The battle view must keep every involved square inside this part of the
+// screen (normalized device coordinates): a margin all round, and clear of
+// the offer cards at the bottom.
+const FRAME_X = 0.8;
+const FRAME_Y_MIN = -0.55;
+const FRAME_Y_MAX = 0.8;
+
+/** The attacker's and target squares' centers and corners, floating just off the face. */
+function framePoints(squares) {
+  const points = [];
+  for (const sticker of squares) {
+    const half = STICKER_SIZE / 2;
+    for (const [x, y] of [[0, 0], [-half, -half], [half, -half], [-half, half], [half, half]]) {
+      points.push(sticker.localToWorld(new THREE.Vector3(x, y, SHAPE_LIFT + SHAPE_DEPTH)));
+    }
+  }
+  return points;
+}
 
 /**
- * Where the battle camera should sit to watch `attacker` hit `targets`:
- * mostly in front of the attacker's face, leaning toward the victims, a bit
- * closer than the player's own distance, with the horizon kept level.
+ * Where the battle camera should sit to watch `attacker` hit `targets`.
+ * It looks along the sum of the distinct face normals involved: one face is
+ * seen head-on, two faces meet at the shared edge (~45 degrees), and a
+ * corner attack on three faces is seen along the corner diagonal. That also
+ * covers hits that wrap onto another face. The distance is the closest one
+ * (within the zoom limits) that keeps every involved square on screen. The
+ * horizon stays level because only azimuth, elevation and distance are set.
  */
 function battleFraming(attacker, targets, from) {
-  stickerWorldNormal(attacker, _frameDir);
-  _frameDir.multiplyScalar(1);
-  for (const target of targets) {
-    stickerWorldNormal(target, _frameN);
-    _frameDir.addScaledVector(_frameN, 0.7 / targets.length);
+  const squares = [attacker, ...targets];
+  // One normal per distinct face.
+  const faceKeys = new Set();
+  const dir = new THREE.Vector3();
+  for (const sticker of squares) {
+    stickerWorldNormal(sticker, _frameN);
+    _frameN.set(Math.round(_frameN.x), Math.round(_frameN.y), Math.round(_frameN.z));
+    const key = _frameN.x + "," + _frameN.y + "," + _frameN.z;
+    if (faceKeys.has(key)) continue;
+    faceKeys.add(key);
+    dir.add(_frameN);
   }
-  // Keep a little of the current view so the turn is not extreme.
-  _lookEye.copy(camera.position).sub(lookTarget).normalize();
-  _frameDir.addScaledVector(_lookEye, 0.5);
-  _frameDir.normalize();
+  if (dir.lengthSq() < 0.25) {
+    // Faces that cancel out (opposite sides): fall back to the attacker's face.
+    stickerWorldNormal(attacker, dir);
+  }
+  dir.normalize();
+
   const sign = from.sign;
-  let el = Math.asin(clampNumber(sign * _frameDir.y, -1, 1));
-  el = clampNumber(el, -1.0, 1.0);
-  let az = Math.atan2(_frameDir.x, _frameDir.z);
-  // Looking straight down/up at a face has no clear azimuth: keep the current one.
-  if (Math.hypot(_frameDir.x, _frameDir.z) < 0.05) az = from.az;
-  return {
-    az,
-    el,
-    dist: clampNumber(from.dist * BATTLE_CLOSER, LOOK_MIN_DISTANCE, LOOK_MAX_DISTANCE),
-    sign,
-  };
+  const el = clampNumber(Math.asin(clampNumber(sign * dir.y, -1, 1)), -1.1, 1.1);
+  // Looking straight at a top/bottom face has no clear azimuth: keep the current one.
+  const az = Math.hypot(dir.x, dir.z) < 0.05 ? from.az : Math.atan2(dir.x, dir.z);
+
+  // Find the closest distance where everything fits on screen.
+  const points = framePoints(squares);
+  const view = { az, el, dist: LOOK_MIN_DISTANCE, sign };
+  let fitted = LOOK_MAX_DISTANCE;
+  for (let dist = LOOK_MIN_DISTANCE; dist <= LOOK_MAX_DISTANCE; dist += 0.1) {
+    view.dist = dist;
+    setOrbitState(view);
+    camera.updateMatrixWorld(true);
+    let fits = true;
+    for (const p of points) {
+      _framePoint.copy(p).project(camera);
+      if (
+        Math.abs(_framePoint.x) > FRAME_X ||
+        _framePoint.y < FRAME_Y_MIN ||
+        _framePoint.y > FRAME_Y_MAX
+      ) {
+        fits = false;
+        break;
+      }
+    }
+    if (fits) {
+      fitted = dist;
+      break;
+    }
+  }
+  setOrbitState(from); // the search only borrowed the camera
+  camera.updateMatrixWorld(true);
+  return { az, el, dist: fitted, sign };
 }
 
 /**
@@ -3288,6 +3378,9 @@ if (new URLSearchParams(location.search).has("test")) {
       return electricGroup;
     },
     boltPolyline,
+    battleFraming,
+    setOrbitState,
+    cleanBoltPath,
     boltConsts: { core: BOLT_CORE_RADIUS, outline: BOLT_OUTLINE_RADIUS, glow: BOLT_GLOW_RADIUS },
     get battleActive() {
       return battleActive;
