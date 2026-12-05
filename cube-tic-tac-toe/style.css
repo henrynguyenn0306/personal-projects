@@ -244,24 +244,3 @@ canvas {
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.45);
 }
 
-/* Offered shapes slide down off the screen when they hide, and slide back
-   up from below when they appear. */
-.shape-card.is-leaving {
-  animation: offer-hide 250ms ease-in forwards;
-  pointer-events: none;
-}
-
-.shape-card.is-entering {
-  animation: offer-show 300ms ease-out both;
-  pointer-events: none;
-}
-
-@keyframes offer-hide {
-  from { transform: translateY(0); }
-  to { transform: translateY(calc(100% + 40px)); }
-}
-
-@keyframes offer-show {
-  from { transform: translateY(calc(100% + 40px)); }
-  to { transform: translateY(0); }
-}

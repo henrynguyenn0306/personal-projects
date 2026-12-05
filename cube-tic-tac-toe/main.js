@@ -254,9 +254,10 @@ function makeSpaceHaloTexture(size) {
     size / 2,
     size / 2,
   );
-  glow.addColorStop(0, "rgba(140,180,255,0.45)");
-  glow.addColorStop(0.45, "rgba(80,120,220,0.18)");
-  glow.addColorStop(1, "rgba(20,40,80,0)");
+  // White glow so we can tint it with the current player's color.
+  glow.addColorStop(0, "rgba(255,255,255,0.5)");
+  glow.addColorStop(0.45, "rgba(255,255,255,0.2)");
+  glow.addColorStop(1, "rgba(255,255,255,0)");
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, size, size);
   const texture = new THREE.CanvasTexture(canvas);
@@ -267,6 +268,24 @@ function makeSpaceHaloTexture(size) {
 // --- Scene, camera, renderer ------------------------------------------------
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x000000);
+
+// Deep, soft space tints in each player's color. Dark enough that the
+// cream cube and black rims still pop. Halo colors match the player;
+// the glow itself stays behind the cube (see placeSpaceHalo).
+const SPACE_NEUTRAL = {
+  bg: new THREE.Color(0x000000),
+  halo: new THREE.Color(0x000000),
+  opacity: 0,
+};
+const SPACE_PLAYER = [
+  { bg: new THREE.Color(0x20050a), halo: new THREE.Color(0xe8264a), opacity: 0.42 },
+  { bg: new THREE.Color(0x051d23), halo: new THREE.Color(0x1fb3d9), opacity: 0.42 },
+];
+const spaceNow = {
+  bg: SPACE_PLAYER[0].bg.clone(),
+  halo: SPACE_PLAYER[0].halo.clone(),
+  opacity: SPACE_PLAYER[0].opacity,
+};
 
 const camera = new THREE.PerspectiveCamera(
   50,
@@ -300,18 +319,46 @@ document.body.appendChild(renderer.domElement);
 const spaceHalo = new THREE.Sprite(
   new THREE.SpriteMaterial({
     map: makeSpaceHaloTexture(64),
-    color: 0xa8c4ff,
+    color: spaceNow.halo,
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthTest: true,
     depthWrite: false,
-    opacity: 0.55,
+    opacity: spaceNow.opacity,
     toneMapped: false,
   }),
 );
 spaceHalo.scale.set(10, 10, 1);
 spaceHalo.renderOrder = -1;
 scene.add(spaceHalo);
+scene.background.copy(spaceNow.bg);
+
+/** Paint the backdrop and the halo. `spaceNow` is the current displayed tint. */
+function applySpaceColors(bg, halo, opacity) {
+  spaceNow.bg.copy(bg);
+  spaceNow.halo.copy(halo);
+  spaceNow.opacity = opacity;
+  scene.background.copy(bg);
+  spaceHalo.material.color.copy(halo);
+  spaceHalo.material.opacity = opacity;
+}
+
+/** Blend from one space tint to another. `progress` is 0..1. */
+function lerpSpace(from, to, progress) {
+  applySpaceColors(
+    from.bg.clone().lerp(to.bg, progress),
+    from.halo.clone().lerp(to.halo, progress),
+    from.opacity + (to.opacity - from.opacity) * progress,
+  );
+}
+
+function snapshotSpace() {
+  return {
+    bg: spaceNow.bg.clone(),
+    halo: spaceNow.halo.clone(),
+    opacity: spaceNow.opacity,
+  };
+}
 
 /** Put the halo on the far side of the cube from the camera. */
 function placeSpaceHalo() {
@@ -684,26 +731,114 @@ const OFFER_HIDE_MS = 250;
 const OFFER_SHOW_MS = 300;
 
 /**
+ * CSS ease-in (0.42, 0, 1, 1) and ease-out (0, 0, 0.58, 1), so the
+ * background fade and the offer slide can share one clock and stay
+ * in lock-step.
+ */
+function cubicBezierEase(x1, y1, x2, y2) {
+  const xAt = (t) => {
+    const u = 1 - t;
+    return 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t;
+  };
+  const yAt = (t) => {
+    const u = 1 - t;
+    return 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t;
+  };
+  const dxAt = (t) => {
+    const u = 1 - t;
+    return 3 * u * u * x1 + 6 * u * t * (x2 - x1) + 3 * t * t * (1 - x2);
+  };
+  return (x) => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let t = x;
+    for (let i = 0; i < 8; i++) {
+      const dx = xAt(t) - x;
+      const d = dxAt(t);
+      if (Math.abs(dx) < 1e-6 || Math.abs(d) < 1e-6) break;
+      t = Math.min(1, Math.max(0, t - dx / d));
+    }
+    return yAt(t);
+  };
+}
+const easeInCss = cubicBezierEase(0.42, 0, 1, 1);
+const easeOutCss = cubicBezierEase(0, 0, 0.58, 1);
+
+/**
+ * One animation clock. `onProgress(eased)` is called every frame with
+ * the eased 0..1 value; used for both the offer slide and the space tint.
+ */
+function runSharedClock(duration, ease, onProgress, isCurrent) {
+  return new Promise((resolve) => {
+    const start = performance.now();
+    function frame(now) {
+      if (isCurrent && !isCurrent()) {
+        resolve();
+        return;
+      }
+      const u = Math.min(1, (now - start) / duration);
+      onProgress(ease(u));
+      if (u < 1) requestAnimationFrame(frame);
+      else resolve();
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+function offerSlideDistance(cards) {
+  return (cards[0] ? cards[0].offsetHeight : 176) + 40;
+}
+
+/**
  * Slide every current offered shape down off the bottom of the screen,
  * then resolve. If there are no cards, resolves right away.
+ * `onProgress` shares this clock (e.g. to fade the space tint out).
  */
-function slideOffersDown() {
+function slideOffersDown(onProgress, isCurrent) {
   const cards = [...handEl.querySelectorAll(".shape-card")];
   if (cards.length === 0) return Promise.resolve();
   handMoving = true;
+  const distance = offerSlideDistance(cards);
+  for (const card of cards) card.style.pointerEvents = "none";
+  return runSharedClock(
+    OFFER_HIDE_MS,
+    easeInCss,
+    (p) => {
+      for (const card of cards) card.style.transform = "translateY(" + p * distance + "px)";
+      if (onProgress) onProgress(p);
+    },
+    isCurrent,
+  );
+}
+
+/**
+ * Slide newly built offers up from below the screen.
+ * `onProgress` shares this clock (e.g. to fade the new space tint in).
+ */
+function slideOffersUp(onProgress, isCurrent) {
+  const cards = [...handEl.querySelectorAll(".shape-card")];
+  if (cards.length === 0) return Promise.resolve();
+  handMoving = true;
+  const distance = offerSlideDistance(cards);
   for (const card of cards) {
-    card.classList.add("is-leaving");
     card.style.pointerEvents = "none";
+    card.style.transform = "translateY(" + distance + "px)";
   }
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      resolve();
-    };
-    cards[0].addEventListener("animationend", finish, { once: true });
-    setTimeout(finish, OFFER_HIDE_MS + 40);
+  return runSharedClock(
+    OFFER_SHOW_MS,
+    easeOutCss,
+    (p) => {
+      for (const card of cards) {
+        card.style.transform = "translateY(" + (1 - p) * distance + "px)";
+      }
+      if (onProgress) onProgress(p);
+    },
+    isCurrent,
+  ).then(() => {
+    for (const card of cards) {
+      card.style.transform = "";
+      card.style.pointerEvents = "";
+    }
   });
 }
 
@@ -777,38 +912,46 @@ function buildHand() {
  * Refresh the hand. If offered shapes are on screen, they first slide down
  * (ease-in, 250ms). Then the new row is built: new offers slide up from
  * below (ease-out, 300ms); the cancel button just appears.
+ *
+ * Pass `{ from, to }` on a turn switch so the space tint fades to
+ * neutral on the way down and to the new player's color on the way up,
+ * sharing the same clock as the slide. Selecting or cancelling a shape
+ * omits this, so the background stays as it is.
  */
-async function renderHand() {
+async function renderHand(tintSwap = null) {
   const token = ++handToken;
-  if (handEl.querySelector(".shape-card")) {
-    await slideOffersDown();
-    if (token !== handToken) return;
+  const stillThis = () => token === handToken;
+  const hasCards = !!handEl.querySelector(".shape-card");
+
+  if (hasCards) {
+    const fromTint = snapshotSpace();
+    await slideOffersDown(
+      tintSwap ? (p) => lerpSpace(fromTint, SPACE_NEUTRAL, p) : null,
+      stillThis,
+    );
+    if (!stillThis()) return;
   }
+
   buildHand();
+
   if (selectedShapeId === null) {
     const cards = [...handEl.querySelectorAll(".shape-card")];
     if (cards.length > 0) {
-      handMoving = true;
-      for (const card of cards) {
-        card.classList.add("is-entering");
-        card.style.pointerEvents = "none";
-      }
-      await new Promise((resolve) => {
-        let done = false;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          resolve();
-        };
-        cards[0].addEventListener("animationend", finish, { once: true });
-        setTimeout(finish, OFFER_SHOW_MS + 40);
-      });
-      if (token !== handToken) return;
-      for (const card of cards) {
-        card.classList.remove("is-entering");
-        card.style.pointerEvents = "";
-      }
+      const fromTint = tintSwap
+        ? (hasCards ? SPACE_NEUTRAL : snapshotSpace())
+        : null;
+      const toTint = tintSwap ? SPACE_PLAYER[tintSwap.to] : null;
+      await slideOffersUp(
+        tintSwap ? (p) => lerpSpace(fromTint, toTint, p) : null,
+        stillThis,
+      );
+      if (!stillThis()) return;
     }
+  }
+
+  if (tintSwap && stillThis()) {
+    const end = SPACE_PLAYER[tintSwap.to];
+    applySpaceColors(end.bg, end.halo, end.opacity);
   }
   handMoving = false;
   updateGhost();
@@ -883,9 +1026,10 @@ function placeShape(sticker, shapeId, player) {
 
 function endTurn() {
   selectedShapeId = null;
+  const fromPlayer = currentPlayer;
   currentPlayer = 1 - currentPlayer;
   updateTurnUi();
-  renderHand();
+  renderHand({ from: fromPlayer, to: currentPlayer });
 }
 
 updateTurnUi();
