@@ -1,4 +1,4 @@
-// Tic Tac Toe ^2 — v0.1 step 1b
+// Tic Tac Toe ^2 — v0.1 step 1c
 // A glowing energy cube you can spin and zoom. No clicking or game rules yet.
 
 import * as THREE from "three";
@@ -12,15 +12,18 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 const CUBIE_SIZE = 1;
 // No air between cubies: they sit flush and read as one solid block.
 const SPACING = CUBIE_SIZE;
-const STICKER_SIZE = 0.9; // a little smaller than the cubie, so a grid gap shows
-const STICKER_THICKNESS = 0.02;
+// Stickers are smaller than the cell so a thin dark gap of cube body shows
+// between them, like the plastic frame on a Rubik's cube.
+const STICKER_SIZE = 0.80;
 // Sit the sticker just outside the cubie face so it does not z-fight (flicker).
-const STICKER_OFFSET = CUBIE_SIZE / 2 + STICKER_THICKNESS / 2 + 0.002;
+const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.004;
 
-// One shared glow color for the whole cube. Every energy material points at
+// One shared glow color for the stickers. Every sticker material points at
 // this same object, so later we can do ENERGY_COLOR.set(winnerColor) and the
 // cube will change with it (for example after a win explosion).
 const ENERGY_COLOR = new THREE.Color(0x3cf4ff);
+// Solid cube body — a deep blue, not the glow color.
+const BODY_COLOR = new THREE.Color(0x152238);
 
 // Cap the sharpness so bloom stays affordable on older laptops (like a 2017 MacBook).
 const MAX_PIXEL_RATIO = 1.5;
@@ -28,44 +31,77 @@ const MAX_PIXEL_RATIO = 1.5;
 // --- Small helper textures (drawn in code, no image files) ------------------
 
 /**
- * Paint a soft swirly cyan cloud on a hidden canvas, then wrap it as a texture.
- * It is a few sine waves twisted around the center — cheap and stylized, not photoreal.
+ * Distance to a rounded rectangle, in UV space centered at (0, 0).
+ * Negative is inside, zero is on the edge, positive is outside.
  */
-function makeCloudTexture(size) {
+function roundedBoxSDF(x, y, halfW, halfH, radius) {
+  const qx = Math.abs(x) - halfW + radius;
+  const qy = Math.abs(y) - halfH + radius;
+  const ox = Math.max(qx, 0);
+  const oy = Math.max(qy, 0);
+  return Math.min(Math.max(qx, qy), 0) + Math.hypot(ox, oy) - radius;
+}
+
+/**
+ * Paint one rounded, swirly sticker on a hidden canvas and wrap it as a texture.
+ * A bright cyan rim is baked into the texture so each sticker has one clean
+ * glowing edge — no extra outline meshes needed.
+ */
+function makeStickerTexture(size) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d");
   const image = ctx.createImageData(size, size);
   const data = image.data;
+  const cornerRadius = 0.14;
+  const rim = 0.035;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const u = x / size - 0.5;
-      const v = y / size - 0.5;
+      const u = (x + 0.5) / size - 0.5;
+      const v = (y + 0.5) / size - 0.5;
+      // Inset by half a pixel so the rim is not clipped at the texture edge.
+      const sdf = roundedBoxSDF(u, v, 0.5 - 0.5 / size, 0.5 - 0.5 / size, cornerRadius);
+      const i = (y * size + x) * 4;
+
+      if (sdf > 0) {
+        data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+        continue;
+      }
+
+      // Static swirl: a few sine waves twisted around the center.
       const radius = Math.sqrt(u * u + v * v);
       const angle = Math.atan2(v, u);
-      // Twist the angle by the distance to get a swirl, then layer a few sines.
       const swirl = angle + radius * 6.5;
       let n = 0;
       n += Math.sin(swirl * 3 + radius * 8) * 0.55;
       n += Math.sin(swirl * 7 - radius * 14 + 1.3) * 0.3;
       n += Math.sin((u * 9 + v * 4) * Math.PI * 2) * 0.15;
-      n = n * 0.5 + 0.5; // map from -1..1 to 0..1
-      // Keep some swirl all the way to the edges so the cube does not look empty.
-      n = 0.2 + n * 0.8;
+      n = 0.25 + (n * 0.5 + 0.5) * 0.75;
 
-      const i = (y * size + x) * 4;
-      // Deep blue in the valleys, bright cyan / almost white on the ridges.
-      data[i] = 10 + n * 160;
-      data[i + 1] = 50 + n * 200;
-      data[i + 2] = 110 + n * 145;
-      data[i + 3] = 220; // mostly solid, so the core looks filled, not hollow
+      let r = 10 + n * 160;
+      let g = 50 + n * 200;
+      let b = 110 + n * 145;
+
+      // Near the rounded edge, mix toward a bright cyan so bloom can catch it.
+      const edge = Math.max(0, 1 + sdf / rim);
+      if (edge > 0) {
+        const t = edge * edge;
+        r = r + (160 - r) * t;
+        g = g + (255 - g) * t;
+        b = b + (255 - b) * t;
+      }
+
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
+      data[i + 3] = 255;
     }
   }
 
   ctx.putImageData(image, 0, 0);
   const texture = new THREE.CanvasTexture(canvas);
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
@@ -145,9 +181,9 @@ composer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.58, // strength — a clean glow, not a white wash
-  0.45, // radius
-  0.28, // threshold — edges, sun, and bright swirl ridges bloom
+  0.42, // strength — a clean glow, not a white wash
+  0.36, // radius
+  0.34, // threshold — sticker rims and the sun bloom
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
@@ -261,72 +297,34 @@ controls.update();
 const cubeGroup = new THREE.Group();
 scene.add(cubeGroup);
 
-const cloudTexture = makeCloudTexture(256);
+const stickerTexture = makeStickerTexture(256);
 
-// The inner energy is a slightly smaller cube with the swirl texture.
-// It is a filled, stylized glow — not clear glass or refraction.
-const energyMaterial = new THREE.MeshBasicMaterial({
-  map: cloudTexture,
-  transparent: true,
-  opacity: 0.92,
-  depthWrite: true,
-  side: THREE.DoubleSide,
-  toneMapped: false,
-});
-energyMaterial.color = ENERGY_COLOR;
-const energy = new THREE.Mesh(new THREE.BoxGeometry(2.82, 2.82, 2.82), energyMaterial);
-energy.renderOrder = 0;
-cubeGroup.add(energy);
-
-// The 27 cubies are a faint glass body packed into one block.
+// The 27 cubies are a solid deep-blue body packed into one block.
 const cubieGeometry = new THREE.BoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE);
 const cubieMaterial = new THREE.MeshStandardMaterial({
-  roughness: 0.4,
-  metalness: 0.1,
-  transparent: true,
-  opacity: 0.12,
-  depthWrite: false,
-  emissiveIntensity: 0.2,
+  roughness: 0.55,
+  metalness: 0.15,
 });
-cubieMaterial.color = ENERGY_COLOR;
-cubieMaterial.emissive = ENERGY_COLOR;
+cubieMaterial.color = BODY_COLOR;
 
-const stickerGeometry = new THREE.BoxGeometry(
-  STICKER_SIZE,
-  STICKER_SIZE,
-  STICKER_THICKNESS,
-);
-// Translucent tiles on the outside, so you can still see the swirl inside.
-const stickerMaterial = new THREE.MeshStandardMaterial({
-  roughness: 0.3,
-  metalness: 0.12,
-  transparent: true,
-  opacity: 0.28,
-  depthWrite: false,
-  emissiveIntensity: 0.35,
-});
-stickerMaterial.color = ENERGY_COLOR;
-stickerMaterial.emissive = ENERGY_COLOR;
-
-// Bright edges around every sticker — this is the 3x3 grid you read as squares.
-const stickerEdgesGeometry = new THREE.EdgesGeometry(stickerGeometry);
-const gridMaterial = new THREE.LineBasicMaterial({
-  transparent: true,
-  opacity: 1,
-  depthWrite: false,
+// A flat, slightly raised tile. Rounded corners come from the texture's alpha.
+const stickerGeometry = new THREE.PlaneGeometry(STICKER_SIZE, STICKER_SIZE);
+const stickerMaterial = new THREE.MeshBasicMaterial({
+  map: stickerTexture,
+  alphaTest: 0.5,
+  depthWrite: true,
   toneMapped: false,
 });
-gridMaterial.color = ENERGY_COLOR;
+stickerMaterial.color = ENERGY_COLOR;
 
 for (let i = -1; i <= 1; i++) {
   for (let j = -1; j <= 1; j++) {
     for (let k = -1; k <= 1; k++) {
       const cubie = new THREE.Mesh(cubieGeometry, cubieMaterial);
       cubie.position.set(i * SPACING, j * SPACING, k * SPACING);
-      cubie.renderOrder = 1;
       cubeGroup.add(cubie);
 
-      // Only the outer faces get stickers. Inner sides stay part of the solid block.
+      // Only the outer faces get stickers. Inner sides stay bare cube body.
       if (j === 1) addSticker(cubie, "top", i, j, k);
       if (j === -1) addSticker(cubie, "bottom", i, j, k);
       if (k === 1) addSticker(cubie, "front", i, j, k);
@@ -338,7 +336,7 @@ for (let i = -1; i <= 1; i++) {
 }
 
 /**
- * Add a glowing tile on one outer face of a cubie, plus a bright outline.
+ * Add a glowing sticker on one outer face of a cubie.
  * Each sticker stores { face, row, col } in userData so we can find it later
  * when we add clicking.
  *
@@ -349,10 +347,9 @@ function addSticker(cubie, face, i, j, k) {
   const sticker = new THREE.Mesh(stickerGeometry, stickerMaterial);
   const { row, col } = faceRowCol(face, i, j, k);
   sticker.userData = { face, row, col };
-  sticker.renderOrder = 2;
 
-  // Place the thin box on the outward face, then rotate it so its thin axis
-  // points out of that face (BoxGeometry is thin along z by default).
+  // Place the plane on the outward face, then rotate it so it looks outward
+  // (PlaneGeometry faces +Z by default).
   if (face === "front") {
     sticker.position.set(0, 0, STICKER_OFFSET);
   } else if (face === "back") {
@@ -371,10 +368,6 @@ function addSticker(cubie, face, i, j, k) {
     sticker.position.set(0, -STICKER_OFFSET, 0);
     sticker.rotation.x = Math.PI / 2;
   }
-
-  const outline = new THREE.LineSegments(stickerEdgesGeometry, gridMaterial);
-  outline.renderOrder = 3;
-  sticker.add(outline);
 
   cubie.add(sticker);
 }
@@ -424,15 +417,8 @@ function animate() {
   requestAnimationFrame(animate);
   const time = clock.getElapsedTime();
 
-  // Slow drift of the swirl, plus a gentle pulse so the cube feels alive.
-  cloudTexture.offset.x = time * 0.03;
-  cloudTexture.offset.y = time * 0.015;
-  energy.rotation.y = time * 0.12;
-  energy.rotation.x = Math.sin(time * 0.2) * 0.08;
-  energyMaterial.opacity = 0.88 + Math.sin(time * 1.6) * 0.08;
-  stickerMaterial.emissiveIntensity = 0.32 + Math.sin(time * 1.6) * 0.08;
-
-  // Very slow drift of the whole night sky.
+  // The cube stays still (no swirl drift, no pulse). Only the night sky drifts,
+  // and the player can drag to look around.
   starGroup.rotation.y = time * 0.004;
   starGroup.rotation.x = time * 0.0015;
 
