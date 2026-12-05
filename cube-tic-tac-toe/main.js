@@ -1,6 +1,7 @@
 // Tic Tac Toe ^2 — v0.1
 // A flat-cartoon Rubik's cube with two players, a shape card, and placing.
-// No win check yet. The cube is unlit: colors are painted on, not lit.
+// You can place shapes or twist a layer; no win check yet.
+// The cube is unlit: colors are painted on, not lit.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -41,7 +42,10 @@ const FACE_SHADE = {
   top: 1.07,
   bottom: 0.78,
 };
-const CLICK_MAX_MOVE = 5; // pixels: more than this is a drag, not a click
+// Pixels the pointer must travel from a sticker before it counts as a twist
+// drag (less than this is a click).
+const TWIST_THRESHOLD = 10;
+const TWIST_DURATION = 250; // milliseconds for a 90-degree layer turn
 const SHAPE_ICON_SIZE = 0.78; // world size of the icon plane on a sticker
 
 // Every shape in the game is described here. To add a new shape later, put
@@ -652,7 +656,6 @@ requestAnimationFrame(applyViewOffset);
 const raycaster = new THREE.Raycaster();
 const pointerNdc = new THREE.Vector2();
 let hoveredSticker = null;
-let pointerDownPos = null;
 
 /** Convert a mouse event into clip-space coordinates (-1 to +1) for the raycaster. */
 function pointerToNdc(event) {
@@ -704,55 +707,248 @@ function setHovered(sticker) {
   renderer.domElement.style.cursor = canPlace ? "pointer" : "default";
 }
 
-renderer.domElement.addEventListener("pointermove", (event) => {
-  setHovered(stickerAtPointer(event));
+// --- Twisting a layer -------------------------------------------------------
+// How it works: press on a sticker and drag. We work out which way you dragged
+// on the screen, turn that into a 3D direction on the face you grabbed, and
+// spin the slice of 9 cubies you grabbed by 90 degrees around the right axis.
+
+// The six face names and their outward normals (also used to rebuild userData).
+const FACE_NORMALS = [
+  { face: "front", normal: new THREE.Vector3(0, 0, 1) },
+  { face: "back", normal: new THREE.Vector3(0, 0, -1) },
+  { face: "right", normal: new THREE.Vector3(1, 0, 0) },
+  { face: "left", normal: new THREE.Vector3(-1, 0, 0) },
+  { face: "top", normal: new THREE.Vector3(0, 1, 0) },
+  { face: "bottom", normal: new THREE.Vector3(0, -1, 0) },
+];
+
+// The layer that is turning right now, or null. While it is set, the
+// player cannot start another twist or place a shape.
+let activeTwist = null;
+
+/** Round a vector to the nearest axis direction, e.g. (0.98, 0.1, 0) -> (1, 0, 0). */
+function snapToAxis(vector) {
+  const abs = [Math.abs(vector.x), Math.abs(vector.y), Math.abs(vector.z)];
+  const biggest = abs.indexOf(Math.max(...abs));
+  const snapped = new THREE.Vector3();
+  snapped.setComponent(biggest, Math.sign(vector.getComponent(biggest)));
+  return snapped;
+}
+
+/** A sticker's outward direction in world space, snapped to an axis. */
+function stickerNormal(sticker) {
+  const normal = new THREE.Vector3(0, 0, 1);
+  normal.applyQuaternion(sticker.getWorldQuaternion(new THREE.Quaternion()));
+  return snapToAxis(normal);
+}
+
+/** Where a world-space point lands on the screen, in CSS pixels. */
+function worldToScreen(point) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = point.clone().project(camera);
+  return new THREE.Vector2(
+    (ndc.x * 0.5 + 0.5) * rect.width + rect.left,
+    (-ndc.y * 0.5 + 0.5) * rect.height + rect.top,
+  );
+}
+
+/**
+ * Work out the twist for a drag that started on `sticker`.
+ * Returns { axis, layer, cubies } or null if the drag is unclear.
+ *  - normal: the way the grabbed face points.
+ *  - dragDir: the in-face axis the finger moved along (with a sign).
+ *  - axis = normal x dragDir: turning around it slides the grabbed square
+ *    along dragDir. The right-hand rule gives the direction for +90 degrees.
+ */
+function computeTwist(sticker, dragX, dragY) {
+  const cubie = sticker.parent;
+  const normal = stickerNormal(sticker);
+  const drag = new THREE.Vector2(dragX, dragY);
+  const origin = worldToScreen(cubie.position);
+
+  // The two axes lying in the face's plane are the candidates.
+  let best = null;
+  for (const axisName of ["x", "y", "z"]) {
+    const candidate = new THREE.Vector3();
+    candidate.setComponent("xyz".indexOf(axisName), 1);
+    if (Math.abs(candidate.dot(normal)) > 0.5) continue; // skip the normal itself
+    const tip = worldToScreen(cubie.position.clone().addScaledVector(candidate, 0.5));
+    const screenDir = tip.sub(origin);
+    if (screenDir.length() < 1e-3) continue; // axis pointing at the camera
+    const alignment = screenDir.normalize().dot(drag.clone().normalize());
+    if (best === null || Math.abs(alignment) > Math.abs(best.alignment)) {
+      best = { candidate, alignment };
+    }
+  }
+  if (best === null) return null;
+
+  const dragDir = best.candidate.clone().multiplyScalar(Math.sign(best.alignment));
+  const axis = new THREE.Vector3().crossVectors(normal, dragDir); // already unit length
+  // The layer is every cubie at the same position along the turning axis.
+  const layerValue = Math.round(cubie.position.dot(axis) / SPACING);
+  const cubies = cubeGroup.children.filter(
+    (child) => Math.round(child.position.dot(axis) / SPACING) === layerValue,
+  );
+  return { axis, cubies };
+}
+
+/** Start turning a layer 90 degrees. The turn ends in finishTwist. */
+function startTwist(axis, cubies) {
+  // A temporary pivot at the cube's center: attach() keeps each cubie where it
+  // is, but makes it follow the pivot's rotation from now on.
+  const pivot = new THREE.Group();
+  cubeGroup.add(pivot);
+  for (const cubie of cubies) pivot.attach(cubie);
+  activeTwist = { pivot, axis, cubies, startTime: performance.now() };
+  renderer.domElement.style.cursor = "default";
+}
+
+/** Advance the running twist; called every frame. */
+function updateTwist(now) {
+  if (activeTwist === null) return;
+  const progress = Math.min(1, (now - activeTwist.startTime) / TWIST_DURATION);
+  // Ease in and out (smoothstep) so the turn starts and stops gently.
+  const eased = progress * progress * (3 - 2 * progress);
+  activeTwist.pivot.quaternion.setFromAxisAngle(activeTwist.axis, eased * Math.PI / 2);
+  if (progress >= 1) finishTwist();
+}
+
+/** Snap a quaternion to the nearest exact multiple of 90 degrees. */
+function snapQuaternion(quaternion) {
+  const matrix = new THREE.Matrix4().makeRotationFromQuaternion(quaternion);
+  // A 90-degree-multiple rotation matrix only contains 0, 1 and -1.
+  matrix.elements = matrix.elements.map((value) => Math.round(value));
+  quaternion.setFromRotationMatrix(matrix);
+}
+
+/**
+ * Bake the turn: put the cubies back in cubeGroup, snap them to the exact
+ * grid so tiny float errors never pile up, then refresh the stickers.
+ */
+function finishTwist() {
+  const { pivot, axis, cubies } = activeTwist;
+  pivot.quaternion.setFromAxisAngle(axis, Math.PI / 2);
+  pivot.updateMatrixWorld(true);
+  for (const cubie of cubies) {
+    cubeGroup.attach(cubie);
+    cubie.position.set(
+      Math.round(cubie.position.x / SPACING) * SPACING,
+      Math.round(cubie.position.y / SPACING) * SPACING,
+      Math.round(cubie.position.z / SPACING) * SPACING,
+    );
+    snapQuaternion(cubie.quaternion);
+  }
+  cubeGroup.remove(pivot);
+  activeTwist = null;
+
+  refreshStickers();
+  // A twist spends the whole turn.
+  endTurn();
+}
+
+/**
+ * After a twist every moved sticker has a new face/row/col. Rebuild them from
+ * where each sticker really is. owner and shape stay untouched, so marks and
+ * shapes ride along with their stickers.
+ */
+function refreshStickers() {
+  cubeGroup.updateMatrixWorld(true);
+  for (const sticker of stickers) {
+    const cubie = sticker.parent;
+    const normal = stickerNormal(sticker);
+    const entry = FACE_NORMALS.find((f) => f.normal.equals(normal));
+    const i = Math.round(cubie.position.x / SPACING);
+    const j = Math.round(cubie.position.y / SPACING);
+    const k = Math.round(cubie.position.z / SPACING);
+    const { row, col } = faceRowCol(entry.face, i, j, k);
+    sticker.userData.face = entry.face;
+    sticker.userData.row = row;
+    sticker.userData.col = col;
+  }
+  // Face shading depends on the face, so repaint everything.
+  hoveredSticker = null;
+  for (const sticker of stickers) paintSticker(sticker, false);
+}
+
+// --- Pointer gestures -------------------------------------------------------
+// One gesture at a time. It starts when the pointer goes down ON a sticker:
+//  - moves less than TWIST_THRESHOLD, then released -> a click (place a shape)
+//  - moves farther -> a twist (once), and the gesture is over.
+// A press on empty space is not a gesture: OrbitControls handles it.
+let gesture = null;
+
+// Capture phase on window: we run before OrbitControls, so we can switch it
+// off before it sees a press that landed on a sticker.
+window.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (event.button !== 0 || event.target !== renderer.domElement) return;
+    const sticker = stickerAtPointer(event);
+    if (!sticker) return; // empty space: let OrbitControls look around
+
+    controls.enabled = false;
+    renderer.domElement.setPointerCapture(event.pointerId);
+    gesture = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      sticker,
+      twisted: false,
+    };
+  },
+  true,
+);
+
+window.addEventListener("pointermove", (event) => {
+  if (gesture === null || event.pointerId !== gesture.pointerId) return;
+  if (gesture.twisted || activeTwist !== null) return;
+  const dx = event.clientX - gesture.startX;
+  const dy = event.clientY - gesture.startY;
+  if (Math.hypot(dx, dy) < TWIST_THRESHOLD) return;
+
+  // Past the threshold: this is a twist, not a click.
+  gesture.twisted = true;
+  const twist = computeTwist(gesture.sticker, dx, dy);
+  if (twist) startTwist(twist.axis, twist.cubies);
 });
 
-renderer.domElement.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0) return;
-  // Remember where the press started so we can tell a click from a drag.
-  pointerDownPos = { x: event.clientX, y: event.clientY };
-});
+function endGesture() {
+  gesture = null;
+  controls.enabled = true;
+}
 
-renderer.domElement.addEventListener("pointerup", (event) => {
-  if (event.button !== 0 || pointerDownPos === null) return;
-  const dx = event.clientX - pointerDownPos.x;
-  const dy = event.clientY - pointerDownPos.y;
-  const moved = Math.hypot(dx, dy);
-  pointerDownPos = null;
+window.addEventListener("pointerup", (event) => {
+  if (event.button !== 0 || gesture === null) return;
+  if (event.pointerId !== gesture.pointerId) return;
+  const { sticker, twisted } = gesture;
+  endGesture();
 
-  // If the pointer traveled more than a few pixels, the player was spinning
-  // the cube with OrbitControls — do not place a shape.
-  if (moved >= CLICK_MAX_MOVE) return;
-
-  // No card selected: look around only. Hover still works.
-  if (selectedShapeId === null) return;
-
-  const sticker = stickerAtPointer(event);
+  // A drag (even one that could not be turned into a twist) is never a click.
+  if (twisted) return;
+  // No input while a layer is turning, and nothing to place without a card.
+  if (activeTwist !== null || selectedShapeId === null) return;
   // Occupied squares cannot be placed on.
-  if (!sticker || sticker.userData.owner !== null) return;
+  if (sticker.userData.owner !== null) return;
 
   placeShape(sticker, selectedShapeId, currentPlayer);
   endTurn();
 });
 
+window.addEventListener("pointercancel", () => {
+  if (gesture !== null) endGesture();
+});
+
+renderer.domElement.addEventListener("pointermove", (event) => {
+  // Hover tint only while idle (not mid-gesture or mid-twist).
+  if (gesture !== null || activeTwist !== null) return;
+  setHovered(stickerAtPointer(event));
+});
+
 renderer.domElement.addEventListener("pointerleave", () => {
-  pointerDownPos = null;
   setHovered(null);
 });
 
-
-
-
-
-
-
 // --- Animation loop ---------------------------------------------------------
-
-
-
-
-
 const clock = new THREE.Clock();
 
 function animate() {
@@ -764,6 +960,7 @@ function animate() {
   starGroup.rotation.y = time * 0.004;
   starGroup.rotation.x = time * 0.0015;
 
+  updateTwist(performance.now());
   controls.update();
   composer.render();
 }
