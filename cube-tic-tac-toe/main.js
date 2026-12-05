@@ -28,8 +28,8 @@ const BODY_COLOR = new THREE.Color(0x111111);
 // A second player color will come later.
 const MARK_COLOR = new THREE.Color(0xff3355);
 const HOVER_MIX = 0.45; // how far hover blends the color toward white
-const STICKER_EMISSIVE = 0.22; // subtle glow on unmarked tiles
-const MARK_EMISSIVE = 0.4; // marks glow a little more so they pop
+const STICKER_EMISSIVE = 0.26; // subtle glow on unmarked tiles
+const MARK_EMISSIVE = 0.45; // marks glow a little more so they pop
 const HOVER_EMISSIVE_BOOST = 0.12;
 const CLICK_MAX_MOVE = 5; // pixels: more than this is a drag, not a click
 const WHITE = new THREE.Color(0xffffff);
@@ -138,6 +138,79 @@ function makeSunHaloTexture(size) {
   return texture;
 }
 
+/**
+ * A tiny "space sky" used as a reflection map, so shiny plastic can pick up a
+ * bit of dark blue and a warm glint from the sun. Built once, 128x64, cheap.
+ */
+function makeSpaceEnvMap(renderer, sunPosition) {
+  const width = 128;
+  const height = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  const image = ctx.createImageData(width, height);
+  const data = image.data;
+  const sunDir = sunPosition.clone().normalize();
+
+  for (let y = 0; y < height; y++) {
+    const v = (y + 0.5) / height;
+    const phi = (v - 0.5) * Math.PI; // -PI/2..PI/2, matches three.js equirect
+    const cosPhi = Math.cos(phi);
+    const dirY = Math.sin(phi);
+    for (let x = 0; x < width; x++) {
+      const u = (x + 0.5) / width;
+      const theta = (u - 0.5) * Math.PI * 2;
+      const dirX = cosPhi * Math.cos(theta);
+      const dirZ = cosPhi * Math.sin(theta);
+      const towardSun = Math.max(0, dirX * sunDir.x + dirY * sunDir.y + dirZ * sunDir.z);
+      const sunGlow = towardSun ** 8 * 160 + towardSun ** 2 * 22;
+      // Dark blue space, a little brighter toward the sun.
+      const r = Math.min(255, 6 + sunGlow * 1.25);
+      const g = Math.min(255, 10 + 8 + sunGlow * 0.85);
+      const b = Math.min(255, 22 + 16 + sunGlow * 0.4);
+      const i = (y * width + x) * 4;
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
+      data[i + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(image, 0, 0);
+  const equirect = new THREE.CanvasTexture(canvas);
+  equirect.mapping = THREE.EquirectangularReflectionMapping;
+  equirect.colorSpace = THREE.SRGBColorSpace;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envMap = pmrem.fromEquirectangular(equirect).texture;
+  pmrem.dispose();
+  equirect.dispose();
+  return envMap;
+}
+
+/** A very faint bluish glow that peeks around the cube, like light in space. */
+function makeSpaceHaloTexture(size) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const glow = ctx.createRadialGradient(
+    size / 2,
+    size / 2,
+    0,
+    size / 2,
+    size / 2,
+    size / 2,
+  );
+  glow.addColorStop(0, "rgba(140,180,255,0.45)");
+  glow.addColorStop(0.45, "rgba(80,120,220,0.18)");
+  glow.addColorStop(1, "rgba(20,40,80,0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, size, size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
 // --- Scene, camera, renderer ------------------------------------------------
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x000000);
@@ -155,7 +228,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.toneMappingExposure = 1.08;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
@@ -166,9 +239,9 @@ composer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.28, // strength — a soft halo, not a neon wash
-  0.32, // radius
-  0.42, // threshold — only a little of the sticker glow blooms
+  0.38, // strength — edges softly melt into the dark, still not neon
+  0.42, // radius
+  0.34, // threshold
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
@@ -178,18 +251,27 @@ composer.addPass(new OutputPass());
 // cube, so you can see it beside the cube instead of hiding behind it.
 const sunPosition = new THREE.Vector3(-14.7, 0.25, -3.5);
 
-// Soft fill so the side of the cube facing away from the sun is still readable.
-const ambient = new THREE.HemisphereLight(0x8a93a3, 0x1a1a1c, 0.7);
+// Keep ambient low so the key and rim lights can paint real contrast.
+// A little cool sky from above, almost black from below.
+const ambient = new THREE.HemisphereLight(0x3d4e6a, 0x08080c, 0.12);
 scene.add(ambient);
 
-const sunLight = new THREE.PointLight(0xfff0d0, 90, 70, 2);
+// Key light: a strong, warm beam from the sun's side (left and a little
+// toward the camera) so the faces we can see get a real sunlight highlight.
+const sunDir = new THREE.DirectionalLight(0xffd4a0, 3.1);
+sunDir.position.set(-12, 5.2, 4.2);
+scene.add(sunDir);
+
+// A weaker point light at the sun adds a bit of local warmth.
+const sunLight = new THREE.PointLight(0xffe0b0, 45, 70, 2);
 sunLight.position.copy(sunPosition);
 scene.add(sunLight);
 
-// A directional light from the same spot gives a clear, even "sunbeam" on the cube.
-const sunDir = new THREE.DirectionalLight(0xfff2dc, 0.9);
-sunDir.position.copy(sunPosition);
-scene.add(sunDir);
+// Rim / fill light: a faint cool blue from the opposite side, so the
+// shadow faces pick up a bit of "space" instead of going pure black.
+const rimDir = new THREE.DirectionalLight(0x78a8ff, 0.8);
+rimDir.position.set(12, -1.5, -5);
+scene.add(rimDir);
 
 const sunCore = new THREE.Mesh(
   new THREE.SphereGeometry(0.55, 16, 16),
@@ -214,6 +296,28 @@ const sunHalo = new THREE.Sprite(
 sunHalo.position.copy(sunPosition);
 sunHalo.scale.set(5.5, 5.5, 1);
 scene.add(sunHalo);
+
+// Soft reflections: shiny plastic can bounce a little dark-blue sky and a
+// warm sun glint. The map is tiny and built once, so it stays cheap.
+scene.environment = makeSpaceEnvMap(renderer, sunPosition);
+scene.environmentIntensity = 0.55;
+
+// A faint bluish halo behind the cube, so it sits in the space scene
+// instead of looking cut out and pasted on.
+const spaceHalo = new THREE.Sprite(
+  new THREE.SpriteMaterial({
+    map: makeSpaceHaloTexture(64),
+    color: 0xa8c4ff,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    opacity: 0.55,
+    toneMapped: false,
+  }),
+);
+spaceHalo.scale.set(8.5, 8.5, 1);
+spaceHalo.renderOrder = -1;
+scene.add(spaceHalo);
 
 // --- Starfield --------------------------------------------------------------
 // We sprinkle dots on a big invisible sphere around the scene, like the night
@@ -288,21 +392,30 @@ const stickers = [];
 const stickerTexture = makeStickerTexture(256);
 
 // The 27 cubies are a solid black-plastic body packed into one block.
+// A little sheen (and a hint of clearcoat) lets the sun catch the edges.
 const cubieGeometry = new THREE.BoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE);
-const cubieMaterial = new THREE.MeshStandardMaterial({
-  roughness: 0.65,
-  metalness: 0.05,
+const cubieMaterial = new THREE.MeshPhysicalMaterial({
+  roughness: 0.4,
+  metalness: 0.08,
+  clearcoat: 0.2,
+  clearcoatRoughness: 0.35,
+  envMapIntensity: 0.45,
 });
 cubieMaterial.color = BODY_COLOR;
 
-// A flat, slightly raised tile. Rounded corners come from the texture's alpha.
+// Slightly shiny plastic tiles. Rounded corners come from the texture's alpha.
+// MeshPhysicalMaterial can do a thin "varnish" (clearcoat) on top, which
+// makes a real highlight when the sun hits a sticker.
 const stickerGeometry = new THREE.PlaneGeometry(STICKER_SIZE, STICKER_SIZE);
-const stickerMaterial = new THREE.MeshStandardMaterial({
+const stickerMaterial = new THREE.MeshPhysicalMaterial({
   map: stickerTexture,
   alphaTest: 0.5,
   depthWrite: true,
-  roughness: 0.45,
-  metalness: 0.05,
+  roughness: 0.38,
+  metalness: 0.04,
+  clearcoat: 0.35,
+  clearcoatRoughness: 0.12,
+  envMapIntensity: 0.6,
   emissiveIntensity: STICKER_EMISSIVE,
 });
 stickerMaterial.color = CUBE_GLOW_COLOR;
@@ -484,6 +597,7 @@ renderer.domElement.addEventListener("pointerleave", () => {
   pointerDownPos = null;
   setHovered(null);
 });
+
 
 
 
