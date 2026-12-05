@@ -11,7 +11,7 @@ body {
   height: 100%;
   overflow: hidden;
   background: #000000;
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family: "Fredoka", system-ui, -apple-system, sans-serif;
   color: #f2f2f5;
 }
 
@@ -21,61 +21,88 @@ canvas {
   height: 100%;
 }
 
-/* Small title overlay in the corner so it never covers the cube. */
+/* Chunky outlined title, in the corner so it never covers the cube. */
 #hud {
   position: absolute;
-  top: 16px;
-  left: 20px;
+  top: 14px;
+  left: 18px;
   pointer-events: none;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
   z-index: 2;
 }
 
-#hud h1 {
+.game-title {
   margin: 0;
-  font-size: 1.25rem;
-  font-weight: 650;
-  letter-spacing: 0.02em;
+  font-size: 1.7rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.15;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 5px #141414;
+  text-shadow: 0 3px 0 #141414;
+}
+
+.game-title span {
+  display: inline-block;
+  margin-right: 0.22em;
+}
+
+.title-tic {
+  color: #1fb3d9;
+}
+
+.title-tac {
+  color: #e8264a;
+}
+
+.title-toe {
+  color: #fff7e8;
 }
 
 #hint {
-  margin: 4px 0 0;
-  font-size: 0.9rem;
-  opacity: 0.75;
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: #f2e6c8;
+  opacity: 0.8;
 }
 
 #turn {
   margin: 10px 0 0;
-  font-size: 1.1rem;
-  font-weight: 650;
+  font-size: 1.35rem;
+  font-weight: 700;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 4px #141414;
+  text-shadow: 0 2px 0 #141414;
 }
 
-/* Card-game hand: a row of cards under the cube. The bar itself does not
-   capture clicks, so you can still drag the cube around the cards. */
+/* Offered-shape row under the cube. The bar itself does not capture
+   clicks, so you can still drag the cube around the shape. */
 .hand {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 14px;
+  bottom: 16px;
   display: flex;
   justify-content: center;
   align-items: flex-end;
-  gap: 12px;
+  gap: 16px;
   pointer-events: none;
   z-index: 2;
 }
 
-/* Invisible hit area: no box, only the floating shape is visible. */
+/* Invisible hit area: no box, just the ring and its labels. */
 .shape-card {
   pointer-events: auto;
   position: relative;
-  width: 100px;
-  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 200px;
+  padding: 0;
   border: 0;
-  border-radius: 0;
   background: transparent;
   box-shadow: none;
-  color: #f2f2f5;
+  color: #ffffff;
   cursor: pointer;
   text-align: center;
   font: inherit;
@@ -87,86 +114,24 @@ canvas {
   outline: none;
 }
 
-.shape-card:hover .shape-card-preview,
-.shape-card:focus-visible .shape-card-preview {
-  transform: translateY(-6px);
-  filter:
-    drop-shadow(0 8px 10px rgba(0, 0, 0, 0.45))
-    drop-shadow(0 0 10px color-mix(in srgb, var(--player-color) 50%, transparent));
-}
-
-.shape-card.is-selected .shape-card-preview {
-  transform: translateY(-8px);
-  filter:
-    drop-shadow(0 8px 12px rgba(0, 0, 0, 0.45))
-    drop-shadow(0 0 14px color-mix(in srgb, var(--player-color) 80%, transparent));
-}
-
-.shape-card-preview {
-  display: block;
-  width: 100%;
-  height: auto;
-  aspect-ratio: 1;
-  margin: 0 auto;
-  background: transparent;
-  filter: drop-shadow(0 5px 8px rgba(0, 0, 0, 0.55));
-  pointer-events: none;
-  transition:
-    transform 0.16s ease,
-    filter 0.16s ease;
-}
-
-/* Hidden until hover/focus: name, tag icons, and ability sit above the card. */
-.shape-card-info {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 10px);
-  transform: translateX(-50%) translateY(8px);
-  width: max-content;
-  min-width: 168px;
-  max-width: 230px;
-  padding: 10px 14px 12px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, #2a3140 0%, #1a1e28 100%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
-  color: #f2f2f5;
+/* Tags + ability sit above the ring. Space is always reserved so the
+   cube does not jump (or get overlapped) when they fade in. */
+.shape-card-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 52px;
+  margin-bottom: 6px;
   opacity: 0;
-  visibility: hidden;
   pointer-events: none;
-  text-align: center;
-  z-index: 3;
-  transition:
-    opacity 0.16s ease,
-    transform 0.16s ease,
-    visibility 0.16s ease;
+  transition: opacity 0.16s ease;
 }
 
-.shape-card-info::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  bottom: -6px;
-  width: 10px;
-  height: 10px;
-  background: #1a1e28;
-  border-right: 1px solid rgba(255, 255, 255, 0.16);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
-  transform: translateX(-50%) rotate(45deg);
-}
-
-.shape-card:hover .shape-card-info,
-.shape-card:focus-visible .shape-card-info {
+.shape-card:hover .shape-card-meta,
+.shape-card:focus-visible .shape-card-meta,
+.shape-card.is-selected .shape-card-meta {
   opacity: 1;
-  visibility: visible;
-  transform: translateX(-50%) translateY(0);
-}
-
-.shape-card-name {
-  display: block;
-  font-size: 0.95rem;
-  font-weight: 650;
-  letter-spacing: 0.01em;
 }
 
 .shape-card-tags {
@@ -174,14 +139,15 @@ canvas {
   justify-content: center;
   align-items: center;
   gap: 6px;
-  margin: 7px 0 6px;
+  margin: 0 0 2px;
 }
 
 .tag-icon {
   display: inline-flex;
   width: 22px;
   height: 22px;
-  color: #e8eaee;
+  color: #ffffff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.85));
 }
 
 .tag-icon svg {
@@ -192,7 +158,41 @@ canvas {
 
 .shape-card-ability {
   display: block;
-  font-size: 0.75rem;
-  line-height: 1.35;
-  opacity: 0.8;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #ffffff;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+  white-space: nowrap;
+}
+
+.shape-card-preview {
+  display: block;
+  width: 88px;
+  height: 88px;
+  background: transparent;
+  pointer-events: none;
+  transition:
+    transform 0.16s ease,
+    filter 0.16s ease;
+}
+
+.shape-card:hover .shape-card-preview,
+.shape-card:focus-visible .shape-card-preview {
+  transform: translateY(-4px) scale(1.06);
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--player-color) 70%, transparent));
+}
+
+.shape-card.is-selected .shape-card-preview {
+  transform: translateY(-5px) scale(1.08);
+  filter: drop-shadow(0 0 14px color-mix(in srgb, var(--player-color) 85%, transparent));
+}
+
+.shape-card-name {
+  display: block;
+  margin-top: 6px;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #ffffff;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
 }

@@ -4,6 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Tic Tac Toe ^2</title>
+    <!-- Fredoka is a free OFL font: chunky and rounded, good for the cartoon UI. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <link rel="stylesheet" href="style.css" />
     <!-- Pin three.js so the game does not break when a new version is released. -->
     <script type="importmap">
@@ -18,7 +25,11 @@
   </head>
   <body>
     <div id="hud">
-      <h1>Tic Tac Toe ^2</h1>
+      <h1 class="game-title" aria-label="Tic Tac Toe ^2">
+        <span class="title-tic">Tic</span>
+        <span class="title-tac">Tac</span>
+        <span class="title-toe">Toe ^2</span>
+      </h1>
       <p id="hint">Drag to look around · Pick a card, then click a square</p>
       <p id="turn"></p>
     </div>

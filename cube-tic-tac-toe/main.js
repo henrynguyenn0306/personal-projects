@@ -1,5 +1,6 @@
-// Tic Tac Toe ^2 — v0.1 step 3
-// A monochrome Rubik's cube with two players, a shape card, and placing. No win check yet.
+// Tic Tac Toe ^2 — v0.1
+// A flat-cartoon Rubik's cube with two players, a shape card, and placing.
+// No win check yet. The cube is unlit: colors are painted on, not lit.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -14,27 +15,34 @@ const CUBIE_SIZE = 1;
 const SPACING = CUBIE_SIZE;
 // Stickers are smaller than the cell so a thin dark gap of cube body shows
 // between them, like the plastic frame on a Rubik's cube.
-const STICKER_SIZE = 0.84;
+// Stickers almost fill each cell; the thick black outline is painted
+// on the sticker texture and reads as the grid line.
+const STICKER_SIZE = 1;
 // Sit the sticker just outside the cubie face so it does not z-fight (flicker).
 const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.004;
 
-// One shared color for the unmarked stickers and their soft glow. Later we
-// can do CUBE_GLOW_COLOR.set(...) and the cube can follow it (for example
-// after a win explosion).
-const CUBE_GLOW_COLOR = new THREE.Color(0xd4d8de);
-// Classic black plastic cube body.
-const BODY_COLOR = new THREE.Color(0x111111);
-// Player 1 is red, Player 2 is a clear blue that still reads on gray stickers.
-const PLAYER_COLORS = [new THREE.Color(0xff3355), new THREE.Color(0x2f7bff)];
-const PLAYER_COLOR_CSS = ["#ff3355", "#2f7bff"];
-// Placed tokens are this much darker than the mark square, so they stand out.
-const SHAPE_COLOR_SCALE = 0.55;
-const HOVER_MIX = 0.45; // how far hover blends an empty sticker toward white
-const STICKER_EMISSIVE = 0.26; // subtle glow on unmarked tiles
-const MARK_EMISSIVE = 0.45; // owned stickers glow a little more so they pop
-const HOVER_EMISSIVE_BOOST = 0.12;
+// Flat cream for empty squares. Material.color tints the white fill of
+// the sticker texture; the black outline in the texture stays black.
+const CREAM_COLOR = new THREE.Color(0xf3e4c4);
+// Flat black cube body, also the grid between stickers.
+const BODY_COLOR = new THREE.Color(0x141414);
+// Bright, readable player colors for this cartoon style.
+const PLAYER_COLORS = [new THREE.Color(0xe8264a), new THREE.Color(0x1fb3d9)];
+const PLAYER_COLOR_CSS = ["#e8264a", "#1fb3d9"];
+// Soft flat tints on the cream cell (owned is stronger than hover).
+const OWNED_TINT = 0.5;
+const HOVER_TINT = 0.18;
+// Slight flat shade per face so the cube still reads as 3D, with no lights.
+const FACE_SHADE = {
+  front: 1.0,
+  back: 0.86,
+  right: 0.9,
+  left: 0.84,
+  top: 1.07,
+  bottom: 0.78,
+};
 const CLICK_MAX_MOVE = 5; // pixels: more than this is a drag, not a click
-const WHITE = new THREE.Color(0xffffff);
+const SHAPE_ICON_SIZE = 0.78; // world size of the icon plane on a sticker
 
 // Every shape in the game is described here. To add a new shape later, put
 // its info in SHAPES and add its id to OFFERED — the card row builds itself.
@@ -69,11 +77,29 @@ const TAG_ICONS = {
 };
 
 /**
- * A clearly darker shade of the player's mark color, so the 2.5D shape
- * stands out on the tinted sticker.
+ * Tint a cream (or already-tinted) cell by this face's flat shade, so the
+ * three visible faces of the cube don't all look the same value.
  */
-function shapeColorForPlayer(player) {
-  return PLAYER_COLORS[player].clone().multiplyScalar(SHAPE_COLOR_SCALE);
+function shadeForFace(color, face) {
+  const shaded = color.clone();
+  const shade = FACE_SHADE[face] ?? 1;
+  shaded.r = Math.min(1, shaded.r * shade);
+  shaded.g = Math.min(1, shaded.g * shade);
+  shaded.b = Math.min(1, shaded.b * shade);
+  return shaded;
+}
+
+function cellColorFor(sticker, hovered) {
+  const owner = sticker.userData.owner;
+  const owned = owner === 0 || owner === 1;
+  const face = sticker.userData.face;
+  const base = CREAM_COLOR.clone();
+  if (owned) {
+    base.lerp(PLAYER_COLORS[owner], OWNED_TINT);
+  } else if (hovered) {
+    base.lerp(PLAYER_COLORS[currentPlayer], HOVER_TINT);
+  }
+  return shadeForFace(base, face);
 }
 
 /** Build a tag icon with a tooltip of the tag name. */
@@ -92,55 +118,88 @@ const MAX_PIXEL_RATIO = 1.5;
 
 // --- Small helper textures (drawn in code, no image files) ------------------
 
-/**
- * Distance to a rounded rectangle, in UV space centered at (0, 0).
- * Negative is inside, zero is on the edge, positive is outside.
- */
-function roundedBoxSDF(x, y, halfW, halfH, radius) {
-  const qx = Math.abs(x) - halfW + radius;
-  const qy = Math.abs(y) - halfH + radius;
-  const ox = Math.max(qx, 0);
-  const oy = Math.max(qy, 0);
-  return Math.min(Math.max(qx, qy), 0) + Math.hypot(ox, oy) - radius;
+/** Draw a rounded rectangle path, used by the sticker and card art. */
+function roundedRectPath(ctx, x, y, w, h, radius) {
+  const r = Math.min(radius, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
 }
 
 /**
- * Paint a plain rounded-rectangle mask. The sticker's color comes from the
- * material, so this texture is just white with transparent corners.
+ * Paint a cream-ready sticker: a white rounded fill with a thick black
+ * outline. Material.color tints the white to cream, a face shade, or a
+ * player tint. The black outline and the black padding stay black.
  */
 function makeStickerTexture(size) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d");
-  const image = ctx.createImageData(size, size);
-  const data = image.data;
-  const cornerRadius = 0.13;
+  // Opaque black padding so any tiny seam between stickers stays a grid line.
+  ctx.fillStyle = "#141414";
+  ctx.fillRect(0, 0, size, size);
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const u = (x + 0.5) / size - 0.5;
-      const v = (y + 0.5) / size - 0.5;
-      // Inset by half a pixel so the edge is not clipped at the texture border.
-      const sdf = roundedBoxSDF(u, v, 0.5 - 0.5 / size, 0.5 - 0.5 / size, cornerRadius);
-      const i = (y * size + x) * 4;
+  const stroke = size * 0.11;
+  const inset = stroke * 0.55;
+  const radius = size * 0.1;
+  roundedRectPath(
+    ctx,
+    inset,
+    inset,
+    size - inset * 2,
+    size - inset * 2,
+    radius,
+  );
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.strokeStyle = "#141414";
+  ctx.lineWidth = stroke;
+  ctx.lineJoin = "round";
+  ctx.stroke();
 
-      if (sdf > 0) {
-        data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
-        continue;
-      }
-
-      // Flat white fill. The material color tints this to light gray (or a mark).
-      data[i] = 255;
-      data[i + 1] = 255;
-      data[i + 2] = 255;
-      data[i + 3] = 255;
-    }
-  }
-
-  ctx.putImageData(image, 0, 0);
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * Draw a Circle icon: a thick ring in `fillCss` with a black outer and
+ * inner stroke. The center stays transparent so the tinted cell shows through.
+ */
+function drawCircleIcon(ctx, cx, cy, radius, fillCss, strokeCss, strokeWidth, ringWidth) {
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = strokeCss;
+  ctx.lineWidth = ringWidth + strokeWidth * 2;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = fillCss;
+  ctx.lineWidth = ringWidth;
+  ctx.stroke();
+}
+
+/** Flat sticker-like icon texture, used as a plane on top of a cube square. */
+function makeShapeIconTexture(shapeId, fillCss) {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, size, size);
+  if (shapeId === "circle") {
+    drawCircleIcon(ctx, size / 2, size / 2, size * 0.3, fillCss, "#141414", size * 0.085, size * 0.16);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
   return texture;
 }
 
@@ -167,81 +226,6 @@ function makeSoftDotTexture(size) {
   return texture;
 }
 
-/** Soft halo for the sun: bright in the middle, fading out. */
-function makeSunHaloTexture(size) {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  const glow = ctx.createRadialGradient(
-    size / 2,
-    size / 2,
-    0,
-    size / 2,
-    size / 2,
-    size / 2,
-  );
-  glow.addColorStop(0, "rgba(255,255,240,1)");
-  glow.addColorStop(0.12, "rgba(255,230,160,0.9)");
-  glow.addColorStop(0.35, "rgba(255,180,80,0.35)");
-  glow.addColorStop(1, "rgba(255,140,40,0)");
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, size, size);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-/**
- * A tiny "space sky" used as a reflection map, so shiny plastic can pick up a
- * bit of dark blue and a warm glint from the sun. Built once, 128x64, cheap.
- */
-function makeSpaceEnvMap(renderer, sunPosition) {
-  const width = 128;
-  const height = 64;
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  const image = ctx.createImageData(width, height);
-  const data = image.data;
-  const sunDir = sunPosition.clone().normalize();
-
-  for (let y = 0; y < height; y++) {
-    const v = (y + 0.5) / height;
-    const phi = (v - 0.5) * Math.PI; // -PI/2..PI/2, matches three.js equirect
-    const cosPhi = Math.cos(phi);
-    const dirY = Math.sin(phi);
-    for (let x = 0; x < width; x++) {
-      const u = (x + 0.5) / width;
-      const theta = (u - 0.5) * Math.PI * 2;
-      const dirX = cosPhi * Math.cos(theta);
-      const dirZ = cosPhi * Math.sin(theta);
-      const towardSun = Math.max(0, dirX * sunDir.x + dirY * sunDir.y + dirZ * sunDir.z);
-      const sunGlow = towardSun ** 8 * 160 + towardSun ** 2 * 22;
-      // Dark blue space, a little brighter toward the sun.
-      const r = Math.min(255, 6 + sunGlow * 1.25);
-      const g = Math.min(255, 10 + 8 + sunGlow * 0.85);
-      const b = Math.min(255, 22 + 16 + sunGlow * 0.4);
-      const i = (y * width + x) * 4;
-      data[i] = r;
-      data[i + 1] = g;
-      data[i + 2] = b;
-      data[i + 3] = 255;
-    }
-  }
-
-  ctx.putImageData(image, 0, 0);
-  const equirect = new THREE.CanvasTexture(canvas);
-  equirect.mapping = THREE.EquirectangularReflectionMapping;
-  equirect.colorSpace = THREE.SRGBColorSpace;
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envMap = pmrem.fromEquirectangular(equirect).texture;
-  pmrem.dispose();
-  equirect.dispose();
-  return envMap;
-}
-
-/** A very faint bluish glow that peeks around the cube, like light in space. */
 function makeSpaceHaloTexture(size) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
@@ -280,80 +264,23 @@ camera.position.set(5.9, 4.5, 7.05);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+// No tone mapping: cartoon colors should stay the flat values we painted.
+renderer.toneMapping = THREE.NoToneMapping;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
-// Bloom is a post-process: we draw the scene to a buffer, then make bright
-// pixels leak light into their neighbors, like a camera glow.
+// Bloom is off: the cube and offered ring are flat, and there is no sun.
 const composer = new EffectComposer(renderer);
 composer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.38, // strength — edges softly melt into the dark, still not neon
-  0.42, // radius
-  0.34, // threshold
+  0,
+  0.4,
+  1,
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
-
-// --- Lights + a small sun in the background ---------------------------------
-// Placed in the upper-left of the starting camera view, a little behind the
-// cube, so you can see it beside the cube instead of hiding behind it.
-const sunPosition = new THREE.Vector3(-14.7, 0.25, -3.5);
-
-// Keep ambient low so the key and rim lights can paint real contrast.
-// A little cool sky from above, almost black from below.
-const ambient = new THREE.HemisphereLight(0x3d4e6a, 0x08080c, 0.12);
-scene.add(ambient);
-
-// Key light: a strong, warm beam from the sun's side (left and a little
-// toward the camera) so the faces we can see get a real sunlight highlight.
-const sunDir = new THREE.DirectionalLight(0xffd4a0, 3.1);
-sunDir.position.set(-12, 5.2, 4.2);
-scene.add(sunDir);
-
-// A weaker point light at the sun adds a bit of local warmth.
-const sunLight = new THREE.PointLight(0xffe0b0, 45, 70, 2);
-sunLight.position.copy(sunPosition);
-scene.add(sunLight);
-
-// Rim / fill light: a faint cool blue from the opposite side, so the
-// shadow faces pick up a bit of "space" instead of going pure black.
-const rimDir = new THREE.DirectionalLight(0x78a8ff, 0.8);
-rimDir.position.set(12, -1.5, -5);
-scene.add(rimDir);
-
-const sunCore = new THREE.Mesh(
-  new THREE.SphereGeometry(0.55, 16, 16),
-  new THREE.MeshBasicMaterial({
-    color: 0xfff6d0,
-    toneMapped: false,
-  }),
-);
-sunCore.position.copy(sunPosition);
-scene.add(sunCore);
-
-const sunHalo = new THREE.Sprite(
-  new THREE.SpriteMaterial({
-    map: makeSunHaloTexture(64),
-    color: 0xffffff,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    toneMapped: false,
-  }),
-);
-sunHalo.position.copy(sunPosition);
-sunHalo.scale.set(5.5, 5.5, 1);
-scene.add(sunHalo);
-
-// Soft reflections: shiny plastic can bounce a little dark-blue sky and a
-// warm sun glint. The map is tiny and built once, so it stays cheap.
-scene.environment = makeSpaceEnvMap(renderer, sunPosition);
-scene.environmentIntensity = 0.55;
 
 // A faint bluish halo behind the cube, so it sits in the space scene
 // instead of looking cut out and pasted on.
@@ -435,7 +362,7 @@ controls.update();
 
 // --- Build the cube ---------------------------------------------------------
 // Every part of the cube lives in this group, so later we can spin or explode
-// the whole cube by moving just cubeGroup. Stars and the sun stay outside it.
+// the whole cube by moving just cubeGroup. Stars stay outside it.
 const cubeGroup = new THREE.Group();
 scene.add(cubeGroup);
 
@@ -444,35 +371,18 @@ const stickers = [];
 
 const stickerTexture = makeStickerTexture(256);
 
-// The 27 cubies are a solid black-plastic body packed into one block.
-// A little sheen (and a hint of clearcoat) lets the sun catch the edges.
+// The 27 cubies are a flat black body packed into one block.
 const cubieGeometry = new THREE.BoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE);
-const cubieMaterial = new THREE.MeshPhysicalMaterial({
-  roughness: 0.4,
-  metalness: 0.08,
-  clearcoat: 0.2,
-  clearcoatRoughness: 0.35,
-  envMapIntensity: 0.45,
-});
-cubieMaterial.color = BODY_COLOR;
+const cubieMaterial = new THREE.MeshBasicMaterial({ color: BODY_COLOR });
 
-// Slightly shiny plastic tiles. Rounded corners come from the texture's alpha.
-// MeshPhysicalMaterial can do a thin "varnish" (clearcoat) on top, which
-// makes a real highlight when the sun hits a sticker.
+// Unlit stickers: the texture is a white cell with a thick black outline,
+// and paintSticker tints the white fill (cream, a face shade, or a mark).
 const stickerGeometry = new THREE.PlaneGeometry(STICKER_SIZE, STICKER_SIZE);
-const stickerMaterial = new THREE.MeshPhysicalMaterial({
+const stickerMaterial = new THREE.MeshBasicMaterial({
   map: stickerTexture,
-  alphaTest: 0.5,
-  depthWrite: true,
-  roughness: 0.38,
-  metalness: 0.04,
-  clearcoat: 0.35,
-  clearcoatRoughness: 0.12,
-  envMapIntensity: 0.6,
-  emissiveIntensity: STICKER_EMISSIVE,
+  color: CREAM_COLOR,
+  toneMapped: false,
 });
-stickerMaterial.color = CUBE_GLOW_COLOR;
-stickerMaterial.emissive = CUBE_GLOW_COLOR;
 
 for (let i = -1; i <= 1; i++) {
   for (let j = -1; j <= 1; j++) {
@@ -502,7 +412,7 @@ for (let i = -1; i <= 1; i++) {
  */
 function addSticker(cubie, face, i, j, k) {
   // Clone the material so later we can recolor this one sticker without
-  // changing all the others. They still share the same rounded-rect texture.
+  // changing all the others. They still share the same outline texture.
   const sticker = new THREE.Mesh(stickerGeometry, stickerMaterial.clone());
   const { row, col } = faceRowCol(face, i, j, k);
   sticker.userData = { face, row, col, owner: null, shape: null };
@@ -530,6 +440,7 @@ function addSticker(cubie, face, i, j, k) {
   }
 
   cubie.add(sticker);
+  sticker.material.color.copy(shadeForFace(CREAM_COLOR, face));
 }
 
 /** Convert a cubie's (i, j, k) into a 0–2 row and col on one face. */
@@ -585,9 +496,9 @@ function applyViewOffset() {
     }
   }
 
-  const gap = 24;
+  const gap = 20;
   const shift = Math.max(0, Math.ceil(cubeBottom - (handTop - gap)));
-  // Leave a little margin at the top so the cube (and the sun) stay on screen.
+  // Leave a little margin at the top so the cube stays on screen.
   const maxShift = Math.max(0, Math.floor(cubeTop - 16));
   camera.setViewOffset(width, height, 0, Math.min(shift, maxShift), width, height);
   camera.updateProjectionMatrix();
@@ -616,207 +527,25 @@ let selectedShapeId = null;
 const turnLabel = document.getElementById("turn");
 const handEl = document.getElementById("hand");
 
-/** A 2.5D circle: a disc with a little thickness, shared by every Circle piece. */
-function makeCircleGeometry() {
-  const outline = new THREE.Shape();
-  outline.absarc(0, 0, 0.27, 0, Math.PI * 2, false);
-  const geometry = new THREE.ExtrudeGeometry(outline, {
-    depth: 0.07,
-    bevelEnabled: true,
-    bevelThickness: 0.016,
-    bevelSize: 0.016,
-    bevelSegments: 2,
-    steps: 1,
-    curveSegments: 24,
-  });
-  return geometry;
-}
-
-const circleGeometry = makeCircleGeometry();
-
-// Draw card previews with the same renderer and extruded mesh as the cube
-// (no second WebGL context — friendlier on older laptops).
-const PREVIEW_SIZE = 256;
-// Token fills most of the hit area, with a little padding for the glow.
-const PREVIEW_FILL = 0.86;
-const previewScene = new THREE.Scene();
-previewScene.add(new THREE.HemisphereLight(0xf7f8fb, 0x1a1e24, 0.28));
-const previewKey = new THREE.DirectionalLight(0xfff4e8, 2.4);
-previewKey.position.set(-1.8, 2.2, 1.6);
-previewScene.add(previewKey);
-const previewFillLight = new THREE.DirectionalLight(0xb8c8f0, 0.28);
-previewFillLight.position.set(1.8, 0.1, 1.6);
-previewScene.add(previewFillLight);
-const previewRim = new THREE.DirectionalLight(0x8aa0d8, 0.45);
-previewRim.position.set(0.4, -1.8, 0.8);
-previewScene.add(previewRim);
-
-const previewCamera = new THREE.PerspectiveCamera(28, 1, 0.05, 20);
-const previewCache = new Map();
-
-function geometryForShape(shapeId) {
-  return circleGeometry;
-}
-
 /**
- * Place the preview camera straight-on (so a circle looks round) and dolly
- * so the mesh fills `fill` of the square frame, centered, with padding.
- * Lighting, not a side view, is what sells the 2.5D bevel.
+ * A flat, unlit ring in the current player's bright color — no bevel,
+ * no outline, no box. Matches the cube's cartoon style.
  */
-function framePreviewCamera(camera, object, fill) {
-  const box = new THREE.Box3().setFromObject(object);
-  const center = box.getCenter(new THREE.Vector3());
-  // Almost straight-on (about 12°) so the circle stays round, but a thin
-  // slice of the rim still reads as thickness.
-  const dir = new THREE.Vector3(0.15, 0.22, 1).normalize();
-  camera.aspect = 1;
-  camera.near = 0.05;
-  camera.far = 20;
-  camera.up.set(0, 1, 0);
-  camera.clearViewOffset();
-
-  // Project the real mesh vertices (a bounding box sticks out past a disc
-  // and would make the token look too small in the frame).
-  const positions = object.geometry.getAttribute("position");
-  const worldVerts = [];
-  const tmp = new THREE.Vector3();
-  object.updateWorldMatrix(true, false);
-  for (let i = 0; i < positions.count; i++) {
-    tmp.fromBufferAttribute(positions, i).applyMatrix4(object.matrixWorld);
-    worldVerts.push(tmp.clone());
-  }
-
-  function projectAt(distance) {
-    camera.position.copy(center).addScaledVector(dir, distance);
-    camera.lookAt(center);
-    camera.updateMatrixWorld(true);
-    camera.updateProjectionMatrix();
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    const v = new THREE.Vector3();
-    for (const vert of worldVerts) {
-      v.copy(vert).project(camera);
-      minX = Math.min(minX, v.x);
-      maxX = Math.max(maxX, v.x);
-      minY = Math.min(minY, v.y);
-      maxY = Math.max(maxY, v.y);
-    }
-    return { minX, maxX, minY, maxY, span: Math.max(maxX - minX, maxY - minY) };
-  }
-
-  let dist = 1.2;
-  let bounds = projectAt(dist);
-  // NDC runs from -1 to 1 (span 2). We want the object to cover `fill` of that.
-  dist = dist * (bounds.span / (2 * fill));
-  bounds = projectAt(dist);
-
-  // Truck the camera so the projected bounds sit in the middle of the frame.
-  const midX = (bounds.minX + bounds.maxX) / 2;
-  const midY = (bounds.minY + bounds.maxY) / 2;
-  const halfH = Math.tan((camera.fov * Math.PI) / 360) * dist;
-  const halfW = halfH * camera.aspect;
-  const right = new THREE.Vector3();
-  const up = new THREE.Vector3();
-  camera.matrixWorld.extractBasis(right, up, new THREE.Vector3());
-  camera.position.addScaledVector(right, midX * halfW);
-  camera.position.addScaledVector(up, midY * halfH);
-  camera.lookAt(center);
-  camera.updateMatrixWorld(true);
-  camera.updateProjectionMatrix();
-}
-
-/**
- * Render a shape once to a 2D canvas that can sit on a card.
- * Transparent background; painted in the current player's token color.
- */
-function makeShapePreview(shapeId, player = currentPlayer) {
-  const cacheKey = shapeId + ":" + player;
-  if (previewCache.has(cacheKey)) {
-    const src = previewCache.get(cacheKey);
-    const copy = document.createElement("canvas");
-    copy.width = src.width;
-    copy.height = src.height;
-    copy.className = "shape-card-preview";
-    copy.setAttribute("aria-hidden", "true");
-    copy.getContext("2d").drawImage(src, 0, 0);
-    return copy;
-  }
-
-  const geometry = geometryForShape(shapeId);
-  const tokenColor = shapeColorForPlayer(player);
-  // Same material recipe as the token on the cube, so the card matches.
-  const material = new THREE.MeshPhysicalMaterial({
-    roughness: 0.3,
-    metalness: 0.08,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.18,
-    // Low emissive so the key light can sculpt the bevel.
-    emissiveIntensity: 0.08,
-  });
-  material.color.copy(tokenColor);
-  material.emissive.copy(tokenColor);
-  const mesh = new THREE.Mesh(geometry, material);
-  previewScene.add(mesh);
-  framePreviewCamera(previewCamera, mesh, PREVIEW_FILL);
-
-  // Save every bit of renderer state we touch so the main view is unchanged.
-  // Important: do not call setSize / setPixelRatio, and do not call
-  // setViewport(size, size) — that path multiplies by the main pixel ratio
-  // and would crop the thumbnail (and can leave an opaque black corner).
-  const target = new THREE.WebGLRenderTarget(PREVIEW_SIZE, PREVIEW_SIZE, {
-    type: THREE.UnsignedByteType,
-    colorSpace: THREE.SRGBColorSpace,
-    samples: 4,
-  });
-  target.viewport.set(0, 0, PREVIEW_SIZE, PREVIEW_SIZE);
-  target.scissor.set(0, 0, PREVIEW_SIZE, PREVIEW_SIZE);
-  target.scissorTest = true;
-
-  const prevTarget = renderer.getRenderTarget();
-  const prevClear = renderer.getClearColor(new THREE.Color());
-  const prevAlpha = renderer.getClearAlpha();
-  const prevViewport = new THREE.Vector4();
-  const prevScissor = new THREE.Vector4();
-  renderer.getViewport(prevViewport);
-  renderer.getScissor(prevScissor);
-  const prevScissorTest = renderer.getScissorTest();
-  const prevAutoClear = renderer.autoClear;
-
-  renderer.setRenderTarget(target);
-  renderer.autoClear = true;
-  renderer.setClearColor(0x000000, 0);
-  renderer.clear();
-  renderer.render(previewScene, previewCamera);
-
-  const pixels = new Uint8Array(PREVIEW_SIZE * PREVIEW_SIZE * 4);
-  renderer.readRenderTargetPixels(target, 0, 0, PREVIEW_SIZE, PREVIEW_SIZE, pixels);
-
-  renderer.setRenderTarget(prevTarget);
-  renderer.setViewport(prevViewport);
-  renderer.setScissor(prevScissor);
-  renderer.setScissorTest(prevScissorTest);
-  renderer.setClearColor(prevClear, prevAlpha);
-  renderer.autoClear = prevAutoClear;
-  target.dispose();
-  previewScene.remove(mesh);
-  material.dispose();
-
+function makeOfferedRing(shapeId, player) {
+  const size = 256;
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = PREVIEW_SIZE;
+  canvas.width = canvas.height = size;
   canvas.className = "shape-card-preview";
   canvas.setAttribute("aria-hidden", "true");
-  const ctx = canvas.getContext("2d", { alpha: true });
-  const image = ctx.createImageData(PREVIEW_SIZE, PREVIEW_SIZE);
-  // WebGL's origin is bottom-left, canvas is top-left, so flip Y.
-  for (let y = 0; y < PREVIEW_SIZE; y++) {
-    const src = (PREVIEW_SIZE - 1 - y) * PREVIEW_SIZE * 4;
-    const dst = y * PREVIEW_SIZE * 4;
-    image.data.set(pixels.subarray(src, src + PREVIEW_SIZE * 4), dst);
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, size, size);
+  if (shapeId === "circle") {
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size * 0.32, 0, Math.PI * 2);
+    ctx.strokeStyle = PLAYER_COLOR_CSS[player];
+    ctx.lineWidth = size * 0.2;
+    ctx.stroke();
   }
-  ctx.putImageData(image, 0, 0);
-  previewCache.set(cacheKey, canvas);
   return canvas;
 }
 
@@ -847,17 +576,10 @@ function renderHand() {
     }
 
     card.setAttribute("aria-label", shape.name);
-    // The card itself shows only the 2.5D shape. Name, tags, and ability
-    // live in a hover panel above the card.
-    const preview = makeShapePreview(shape.id, currentPlayer);
 
-    const info = document.createElement("div");
-    info.className = "shape-card-info";
-    info.setAttribute("aria-hidden", "true");
-
-    const name = document.createElement("span");
-    name.className = "shape-card-name";
-    name.textContent = shape.name;
+    // Tags + ability sit above the ring and fade in on hover/selection.
+    const meta = document.createElement("div");
+    meta.className = "shape-card-meta";
 
     const tags = document.createElement("span");
     tags.className = "shape-card-tags";
@@ -869,8 +591,16 @@ function renderHand() {
     ability.className = "shape-card-ability";
     ability.textContent = shape.ability;
 
-    info.append(name, tags, ability);
-    card.append(preview, info);
+    meta.append(tags, ability);
+
+    const preview = makeOfferedRing(shape.id, currentPlayer);
+
+    // The name stays visible under the ring.
+    const name = document.createElement("span");
+    name.className = "shape-card-name";
+    name.textContent = shape.name;
+
+    card.append(meta, preview, name);
     card.addEventListener("click", () => {
       selectedShapeId = selectedShapeId === shape.id ? null : shape.id;
       renderHand();
@@ -888,23 +618,20 @@ function placeShape(sticker, shapeId, player) {
   sticker.userData.shape = shapeId;
   paintSticker(sticker, hoveredSticker === sticker);
 
-  if (shapeId === "circle") {
-    const tokenColor = shapeColorForPlayer(player);
-    const material = new THREE.MeshPhysicalMaterial({
-      roughness: 0.32,
-      metalness: 0.08,
-      clearcoat: 0.4,
-      clearcoatRoughness: 0.2,
-      // Keep glow modest so bloom does not wash the dark token color out.
-      emissiveIntensity: 0.22,
-    });
-    material.color.copy(tokenColor);
-    material.emissive.copy(tokenColor);
-    const mesh = new THREE.Mesh(circleGeometry, material);
-    // A little off the sticker, along the sticker's outward +Z.
-    mesh.position.z = 0.035;
-    sticker.add(mesh);
-  }
+  const texture = makeShapeIconTexture(shapeId, PLAYER_COLOR_CSS[player]);
+  const material = new THREE.MeshBasicMaterial({
+    map: texture,
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(SHAPE_ICON_SIZE, SHAPE_ICON_SIZE),
+    material,
+  );
+  // A little off the sticker, along the sticker's outward +Z.
+  mesh.position.z = 0.012;
+  sticker.add(mesh);
 }
 
 function endTurn() {
@@ -948,24 +675,14 @@ function stickerAtPointer(event) {
 }
 
 /**
- * Paint a sticker its current color: the owner's color if a shape is on it,
- * otherwise the light-gray cube color. Empty stickers blend a little toward
- * white when hovered. Occupied stickers (and their child shapes) keep their
- * real colors — no white hover brighten.
+ * Paint a sticker a flat color: cream (plus a face shade) when empty, a
+ * soft player tint when owned, or a lighter player tint when an empty
+ * square is hovered. Occupied squares do not change on hover.
  */
 function paintSticker(sticker, hovered) {
   const owner = sticker.userData.owner;
   const owned = owner === 0 || owner === 1;
-  const base = owned ? PLAYER_COLORS[owner] : CUBE_GLOW_COLOR;
-  sticker.material.color.copy(base);
-  sticker.material.emissive.copy(base);
-  let glow = owned ? MARK_EMISSIVE : STICKER_EMISSIVE;
-  if (hovered && !owned) {
-    sticker.material.color.lerp(WHITE, HOVER_MIX);
-    sticker.material.emissive.lerp(WHITE, HOVER_MIX);
-    glow += HOVER_EMISSIVE_BOOST;
-  }
-  sticker.material.emissiveIntensity = glow;
+  sticker.material.color.copy(cellColorFor(sticker, hovered && !owned));
 }
 
 /** If a ray hits a shape token, walk up to the sticker it sits on. */
@@ -1031,6 +748,9 @@ renderer.domElement.addEventListener("pointerleave", () => {
 
 
 // --- Animation loop ---------------------------------------------------------
+
+
+
 
 
 const clock = new THREE.Clock();
