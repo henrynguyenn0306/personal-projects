@@ -27,7 +27,9 @@ const BODY_COLOR = new THREE.Color(0x111111);
 // Player 1 is red, Player 2 is a clear blue that still reads on gray stickers.
 const PLAYER_COLORS = [new THREE.Color(0xff3355), new THREE.Color(0x2f7bff)];
 const PLAYER_COLOR_CSS = ["#ff3355", "#2f7bff"];
-const HOVER_MIX = 0.45; // how far hover blends the color toward white
+// Placed tokens are this much darker than the mark square, so they stand out.
+const SHAPE_COLOR_SCALE = 0.55;
+const HOVER_MIX = 0.45; // how far hover blends an empty sticker toward white
 const STICKER_EMISSIVE = 0.26; // subtle glow on unmarked tiles
 const MARK_EMISSIVE = 0.45; // owned stickers glow a little more so they pop
 const HOVER_EMISSIVE_BOOST = 0.12;
@@ -47,6 +49,43 @@ const SHAPES = {
 
 // Which shapes are offered this game (ids from SHAPES). Right now, just Circle.
 const OFFERED = ["circle"];
+
+// Tag names become small icons (with a tooltip of the tag name).
+const TAG_ICONS = {
+  Tough:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 20.6S4.4 15.8 2.4 11.6C1 8.8 2.2 5.2 5.6 4.6c2-.4 3.7.7 5 2.4 1.3-1.7 3-2.8 5-2.4 3.4.6 4.6 4.2 3.2 7-2 4.2-9.6 9-9.6 9z"/></svg>',
+  Attacker:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13.1 2.2 14 13.4h3.2L12 21.8 6.8 13.4H10L10.9 2.2h2.2z"/></svg>',
+  Rare:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.4 14.6 9l6.8.6-5.2 4.5 1.6 6.7L12 17.2 6.2 20.8l1.6-6.7-5.2-4.5L9.4 9 12 2.4z"/></svg>',
+  Neutral:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6.4 6.4 17.6 17.6"/></svg>',
+  Slow:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M7 3.4h10v2.4c0 2.2-2.2 3.8-5 5.1 2.8 1.3 5 2.9 5 5.1v2.4H7v-2.4c0-2.2 2.2-3.8 5-5.1-2.8-1.3-5-2.9-5-5.1V3.4z"/></svg>',
+  Rotate:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M19.4 12a7.4 7.4 0 1 1-2.3-5.4"/><path fill="currentColor" d="M17.1 3.2 20.6 8l-5.3-.2 1.8-4.6z"/></svg>',
+  Supportive:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M18 2.2v6M15 5.2h6"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M7.8 11.2V7.6a1.3 1.3 0 0 1 2.6 0v3.6m0-.4V6.8a1.3 1.3 0 0 1 2.6 0V11m0-.2V7.8a1.3 1.3 0 0 1 2.6 0V12m0 0v-1.2a1.2 1.2 0 0 1 2.3.5V14c0 3-2.2 5.6-6.4 5.8-3.1.2-6.3-1.5-6.3-5v-5a1.4 1.4 0 0 1 2.8 0v3.4"/></svg>',
+};
+
+/**
+ * A clearly darker shade of the player's mark color, so the 2.5D shape
+ * stands out on the tinted sticker.
+ */
+function shapeColorForPlayer(player) {
+  return PLAYER_COLORS[player].clone().multiplyScalar(SHAPE_COLOR_SCALE);
+}
+
+/** Build a tag icon with a tooltip of the tag name. */
+function tagIconElement(tagName) {
+  const wrap = document.createElement("span");
+  wrap.className = "tag-icon";
+  wrap.title = tagName;
+  wrap.setAttribute("role", "img");
+  wrap.setAttribute("aria-label", tagName);
+  wrap.innerHTML = TAG_ICONS[tagName] || "";
+  return wrap;
+}
 
 // Cap the sharpness so bloom stays affordable on older laptops (like a 2017 MacBook).
 const MAX_PIXEL_RATIO = 1.5;
@@ -595,6 +634,183 @@ function makeCircleGeometry() {
 
 const circleGeometry = makeCircleGeometry();
 
+// Draw card previews with the same renderer and extruded mesh as the cube
+// (no second WebGL context — friendlier on older laptops).
+const PREVIEW_SIZE = 256;
+// Token should sit at about 60–65% of the card width, with even padding.
+const PREVIEW_FILL = 0.84;
+const previewScene = new THREE.Scene();
+previewScene.add(new THREE.HemisphereLight(0xf7f8fb, 0x2a3140, 0.55));
+const previewKey = new THREE.DirectionalLight(0xfff4e8, 2.0);
+previewKey.position.set(-1.4, 2.0, 2.4);
+previewScene.add(previewKey);
+const previewFillLight = new THREE.DirectionalLight(0xb8c8f0, 0.4);
+previewFillLight.position.set(1.8, 0.2, 1.0);
+previewScene.add(previewFillLight);
+const previewRim = new THREE.DirectionalLight(0x8aa0d8, 0.35);
+previewRim.position.set(0.4, -1.6, 0.6);
+previewScene.add(previewRim);
+
+const previewCamera = new THREE.PerspectiveCamera(28, 1, 0.05, 20);
+const PREVIEW_SHAPE_COLOR = new THREE.Color(0xe4e7ee);
+const previewCache = new Map();
+
+function geometryForShape(shapeId) {
+  return circleGeometry;
+}
+
+/**
+ * Place the preview camera at a slight 3/4 angle and dolly so the mesh
+ * fills `fill` of the square frame, centered, with padding around it.
+ */
+function framePreviewCamera(camera, object, fill) {
+  const box = new THREE.Box3().setFromObject(object);
+  const center = box.getCenter(new THREE.Vector3());
+  // Slight 3/4 view: mostly the top face, with a readable side wall.
+  const dir = new THREE.Vector3(0.62, 0.5, 1).normalize();
+  camera.aspect = 1;
+  camera.near = 0.05;
+  camera.far = 20;
+  camera.up.set(0, 1, 0);
+  camera.clearViewOffset();
+
+  // Project the real mesh vertices (a bounding box sticks out past a disc
+  // and would make the token look too small in the frame).
+  const positions = object.geometry.getAttribute("position");
+  const worldVerts = [];
+  const tmp = new THREE.Vector3();
+  object.updateWorldMatrix(true, false);
+  for (let i = 0; i < positions.count; i++) {
+    tmp.fromBufferAttribute(positions, i).applyMatrix4(object.matrixWorld);
+    worldVerts.push(tmp.clone());
+  }
+
+  function projectAt(distance) {
+    camera.position.copy(center).addScaledVector(dir, distance);
+    camera.lookAt(center);
+    camera.updateMatrixWorld(true);
+    camera.updateProjectionMatrix();
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    const v = new THREE.Vector3();
+    for (const vert of worldVerts) {
+      v.copy(vert).project(camera);
+      minX = Math.min(minX, v.x);
+      maxX = Math.max(maxX, v.x);
+      minY = Math.min(minY, v.y);
+      maxY = Math.max(maxY, v.y);
+    }
+    return { minX, maxX, minY, maxY, span: Math.max(maxX - minX, maxY - minY) };
+  }
+
+  let dist = 1.2;
+  let bounds = projectAt(dist);
+  // NDC runs from -1 to 1 (span 2). We want the object to cover `fill` of that.
+  dist = dist * (bounds.span / (2 * fill));
+  bounds = projectAt(dist);
+
+  // Truck the camera so the projected bounds sit in the middle of the frame.
+  const midX = (bounds.minX + bounds.maxX) / 2;
+  const midY = (bounds.minY + bounds.maxY) / 2;
+  const halfH = Math.tan((camera.fov * Math.PI) / 360) * dist;
+  const halfW = halfH * camera.aspect;
+  const right = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  camera.matrixWorld.extractBasis(right, up, new THREE.Vector3());
+  camera.position.addScaledVector(right, midX * halfW);
+  camera.position.addScaledVector(up, midY * halfH);
+  camera.lookAt(center);
+  camera.updateMatrixWorld(true);
+  camera.updateProjectionMatrix();
+}
+
+/**
+ * Render a shape once to a 2D canvas that can sit on a card.
+ * Transparent background; the token is framed with padding.
+ */
+function makeShapePreview(shapeId) {
+  if (previewCache.has(shapeId)) {
+    const src = previewCache.get(shapeId);
+    const copy = document.createElement("canvas");
+    copy.width = src.width;
+    copy.height = src.height;
+    copy.className = "shape-card-preview";
+    copy.setAttribute("aria-hidden", "true");
+    copy.getContext("2d").drawImage(src, 0, 0);
+    return copy;
+  }
+
+  const geometry = geometryForShape(shapeId);
+  const material = new THREE.MeshStandardMaterial({
+    roughness: 0.38,
+    metalness: 0.08,
+  });
+  material.color.copy(PREVIEW_SHAPE_COLOR);
+  const mesh = new THREE.Mesh(geometry, material);
+  previewScene.add(mesh);
+  framePreviewCamera(previewCamera, mesh, PREVIEW_FILL);
+
+  // Save every bit of renderer state we touch so the main view is unchanged.
+  // Important: do not call setSize / setPixelRatio, and do not call
+  // setViewport(size, size) — that path multiplies by the main pixel ratio
+  // and would crop the thumbnail (and can leave an opaque black corner).
+  const target = new THREE.WebGLRenderTarget(PREVIEW_SIZE, PREVIEW_SIZE, {
+    type: THREE.UnsignedByteType,
+    colorSpace: THREE.SRGBColorSpace,
+    samples: 4,
+  });
+  target.viewport.set(0, 0, PREVIEW_SIZE, PREVIEW_SIZE);
+  target.scissor.set(0, 0, PREVIEW_SIZE, PREVIEW_SIZE);
+  target.scissorTest = true;
+
+  const prevTarget = renderer.getRenderTarget();
+  const prevClear = renderer.getClearColor(new THREE.Color());
+  const prevAlpha = renderer.getClearAlpha();
+  const prevViewport = new THREE.Vector4();
+  const prevScissor = new THREE.Vector4();
+  renderer.getViewport(prevViewport);
+  renderer.getScissor(prevScissor);
+  const prevScissorTest = renderer.getScissorTest();
+  const prevAutoClear = renderer.autoClear;
+
+  renderer.setRenderTarget(target);
+  renderer.autoClear = true;
+  renderer.setClearColor(0x000000, 0);
+  renderer.clear();
+  renderer.render(previewScene, previewCamera);
+
+  const pixels = new Uint8Array(PREVIEW_SIZE * PREVIEW_SIZE * 4);
+  renderer.readRenderTargetPixels(target, 0, 0, PREVIEW_SIZE, PREVIEW_SIZE, pixels);
+
+  renderer.setRenderTarget(prevTarget);
+  renderer.setViewport(prevViewport);
+  renderer.setScissor(prevScissor);
+  renderer.setScissorTest(prevScissorTest);
+  renderer.setClearColor(prevClear, prevAlpha);
+  renderer.autoClear = prevAutoClear;
+  target.dispose();
+  previewScene.remove(mesh);
+  material.dispose();
+
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = PREVIEW_SIZE;
+  canvas.className = "shape-card-preview";
+  canvas.setAttribute("aria-hidden", "true");
+  const ctx = canvas.getContext("2d", { alpha: true });
+  const image = ctx.createImageData(PREVIEW_SIZE, PREVIEW_SIZE);
+  // WebGL's origin is bottom-left, canvas is top-left, so flip Y.
+  for (let y = 0; y < PREVIEW_SIZE; y++) {
+    const src = (PREVIEW_SIZE - 1 - y) * PREVIEW_SIZE * 4;
+    const dst = y * PREVIEW_SIZE * 4;
+    image.data.set(pixels.subarray(src, src + PREVIEW_SIZE * 4), dst);
+  }
+  ctx.putImageData(image, 0, 0);
+  previewCache.set(shapeId, canvas);
+  return canvas;
+}
+
 /** Update the turn label and the selected-card glow to the current player. */
 function updateTurnUi() {
   turnLabel.textContent = "Player " + (currentPlayer + 1) + "'s turn";
@@ -621,11 +837,14 @@ function renderHand() {
       card.classList.add("is-selected");
     }
 
-    const icon = document.createElement("span");
-    icon.className = "shape-card-icon";
-    icon.setAttribute("aria-hidden", "true");
-    icon.innerHTML =
-      '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="14" /></svg>';
+    card.setAttribute("aria-label", shape.name);
+    // The card itself shows only the 2.5D shape. Name, tags, and ability
+    // live in a hover panel above the card.
+    const preview = makeShapePreview(shape.id);
+
+    const info = document.createElement("div");
+    info.className = "shape-card-info";
+    info.setAttribute("aria-hidden", "true");
 
     const name = document.createElement("span");
     name.className = "shape-card-name";
@@ -634,17 +853,15 @@ function renderHand() {
     const tags = document.createElement("span");
     tags.className = "shape-card-tags";
     for (const tagName of shape.tags) {
-      const chip = document.createElement("span");
-      chip.className = "tag";
-      chip.textContent = tagName;
-      tags.appendChild(chip);
+      tags.appendChild(tagIconElement(tagName));
     }
 
     const ability = document.createElement("span");
     ability.className = "shape-card-ability";
     ability.textContent = shape.ability;
 
-    card.append(icon, name, tags, ability);
+    info.append(name, tags, ability);
+    card.append(preview, info);
     card.addEventListener("click", () => {
       selectedShapeId = selectedShapeId === shape.id ? null : shape.id;
       renderHand();
@@ -663,15 +880,17 @@ function placeShape(sticker, shapeId, player) {
   paintSticker(sticker, hoveredSticker === sticker);
 
   if (shapeId === "circle") {
+    const tokenColor = shapeColorForPlayer(player);
     const material = new THREE.MeshPhysicalMaterial({
       roughness: 0.32,
       metalness: 0.08,
       clearcoat: 0.4,
       clearcoatRoughness: 0.2,
-      emissiveIntensity: 0.5,
+      // Keep glow modest so bloom does not wash the dark token color out.
+      emissiveIntensity: 0.22,
     });
-    material.color.copy(PLAYER_COLORS[player]);
-    material.emissive.copy(PLAYER_COLORS[player]);
+    material.color.copy(tokenColor);
+    material.emissive.copy(tokenColor);
     const mesh = new THREE.Mesh(circleGeometry, material);
     // A little off the sticker, along the sticker's outward +Z.
     mesh.position.z = 0.035;
@@ -710,14 +929,20 @@ function pointerToNdc(event) {
 function stickerAtPointer(event) {
   pointerToNdc(event);
   raycaster.setFromCamera(pointerNdc, camera);
-  const hits = raycaster.intersectObjects(stickers);
-  return hits.length > 0 ? hits[0].object : null;
+  // recursive: true so a click on a token still finds its parent sticker.
+  const hits = raycaster.intersectObjects(stickers, true);
+  for (const hit of hits) {
+    const sticker = stickerFromObject(hit.object);
+    if (sticker) return sticker;
+  }
+  return null;
 }
 
 /**
  * Paint a sticker its current color: the owner's color if a shape is on it,
- * otherwise the light-gray cube color. If it is hovered, blend a little
- * toward white and bump the glow so the hover is easy to see.
+ * otherwise the light-gray cube color. Empty stickers blend a little toward
+ * white when hovered. Occupied stickers (and their child shapes) keep their
+ * real colors — no white hover brighten.
  */
 function paintSticker(sticker, hovered) {
   const owner = sticker.userData.owner;
@@ -726,7 +951,7 @@ function paintSticker(sticker, hovered) {
   sticker.material.color.copy(base);
   sticker.material.emissive.copy(base);
   let glow = owned ? MARK_EMISSIVE : STICKER_EMISSIVE;
-  if (hovered) {
+  if (hovered && !owned) {
     sticker.material.color.lerp(WHITE, HOVER_MIX);
     sticker.material.emissive.lerp(WHITE, HOVER_MIX);
     glow += HOVER_EMISSIVE_BOOST;
@@ -734,12 +959,23 @@ function paintSticker(sticker, hovered) {
   sticker.material.emissiveIntensity = glow;
 }
 
+/** If a ray hits a shape token, walk up to the sticker it sits on. */
+function stickerFromObject(object) {
+  let obj = object;
+  while (obj) {
+    if (stickers.includes(obj)) return obj;
+    obj = obj.parent;
+  }
+  return null;
+}
+
 function setHovered(sticker) {
   if (hoveredSticker === sticker) return;
   if (hoveredSticker) paintSticker(hoveredSticker, false);
   hoveredSticker = sticker;
   if (hoveredSticker) paintSticker(hoveredSticker, true);
-  renderer.domElement.style.cursor = hoveredSticker ? "pointer" : "default";
+  const canPlace = hoveredSticker && hoveredSticker.userData.owner === null;
+  renderer.domElement.style.cursor = canPlace ? "pointer" : "default";
 }
 
 renderer.domElement.addEventListener("pointermove", (event) => {
@@ -786,6 +1022,7 @@ renderer.domElement.addEventListener("pointerleave", () => {
 
 
 // --- Animation loop ---------------------------------------------------------
+
 const clock = new THREE.Clock();
 
 function animate() {
