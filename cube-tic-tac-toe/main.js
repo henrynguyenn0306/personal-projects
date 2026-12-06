@@ -30,7 +30,7 @@ const PLAYER_COLORS = [new THREE.Color(0xe8264a), new THREE.Color(0x1fb3d9)];
 const PLAYER_COLOR_CSS = ["#e8264a", "#1fb3d9"];
 // Soft flat tints on the cream cell (owned is stronger than hover).
 const OWNED_TINT = 0.5;
-const HOVER_TINT = 0.18;
+const RANGE_TINT = 0.36; // attack-range squares: a lighter tint than an owned tile
 // Slight flat shade per face so the cube still reads as 3D, with no lights.
 const FACE_SHADE = {
   front: 1.0,
@@ -161,11 +161,19 @@ function cellColorFor(sticker, hovered) {
   const owned = owner === 0 || owner === 1;
   const face = sticker.userData.face;
   const base = CREAM_COLOR.clone();
-  if (owned) {
-    base.lerp(PLAYER_COLORS[owner], OWNED_TINT);
-  } else if (hovered) {
-    base.lerp(PLAYER_COLORS[currentPlayer], HOVER_TINT);
+  // Whose paint is on this square: the owner's tile, and any player's shape
+  // that has this square in its attack range. Both players -> mixed color.
+  const range = sticker.userData.rangeFlags;
+  const painted = [owner === 0 || !!(range && range[0]), owner === 1 || !!(range && range[1])];
+  if (painted[0] || painted[1]) {
+    const tint =
+      painted[0] && painted[1]
+        ? PLAYER_COLORS[0].clone().lerp(PLAYER_COLORS[1], 0.5)
+        : PLAYER_COLORS[painted[0] ? 0 : 1];
+    base.lerp(tint, owned ? OWNED_TINT : RANGE_TINT);
   }
+  // Hovering never highlights the tile itself; the selected-shape preview
+  // (see updateGhost) is drawn as an overlay.
   return shadeForFace(base, face);
 }
 
@@ -1562,6 +1570,7 @@ function getGhostToken(shapeId, player) {
 }
 
 function hideGhost() {
+  hidePreview();
   if (ghostToken && ghostToken.parent) ghostToken.parent.remove(ghostToken);
   if (ghostToken) ghostToken.visible = false;
   ghostToken = null;
@@ -1586,6 +1595,7 @@ function updateGhost() {
   if (isRotatableShape(selectedShapeId)) setTokenHeading(ghostToken, placeHeading);
   sticker.add(ghostToken);
   ghostToken.visible = true;
+  showPreview(sticker, selectedShapeId, placeHeading);
 }
 
 /**
@@ -2022,8 +2032,8 @@ function rebuildBelts() {
 rebuildBelts();
 
 /** The world direction a Triangle faces (an axis direction lying in its face). */
-function triangleDirection(sticker, out) {
-  const h = (sticker.userData.heading || 0) * (Math.PI / 2);
+function triangleDirection(sticker, out, heading = sticker.userData.heading || 0) {
+  const h = heading * (Math.PI / 2);
   sticker.getWorldQuaternion(_tmpQ);
   return out.set(Math.sin(h), Math.cos(h), 0).applyQuaternion(_tmpQ).normalize();
 }
@@ -2032,8 +2042,8 @@ function triangleDirection(sticker, out) {
  * Every square in a straight line in the direction a Triangle faces, on its
  * own face only: the line stops at the cube edge (no wrapping around).
  */
-function triangleTargets(sticker) {
-  const dir = triangleDirection(sticker, new THREE.Vector3());
+function triangleTargets(sticker, heading = sticker.userData.heading || 0) {
+  const dir = triangleDirection(sticker, new THREE.Vector3(), heading);
   const normal = stickerWorldNormal(sticker, new THREE.Vector3());
   const line = [];
   let cur = sticker;
@@ -2055,11 +2065,19 @@ function triangleTargets(sticker) {
   return line;
 }
 
-function attackTargetsFor(sticker) {
-  const shape = sticker.userData.shape;
+/**
+ * The squares a shape on `sticker` attacks. By default it is the shape that
+ * sits there; pass `shape` and `heading` to ask "what if I put this here?"
+ * (used by the hover preview).
+ */
+function attackTargetsFor(
+  sticker,
+  shape = sticker.userData.shape,
+  heading = sticker.userData.heading || 0,
+) {
   if (shape === "plus") return cardNeighbors.get(sticker) || [];
   if (shape === "cross") return diagNeighbors.get(sticker) || [];
-  if (shape === "triangle") return triangleTargets(sticker);
+  if (shape === "triangle") return triangleTargets(sticker, heading);
   return [];
 }
 
@@ -2156,24 +2174,61 @@ function runsOnPath(path, wrap) {
   }
 }
 
-// --- Attack range tint ------------------------------------------------------
-// A shape that is part of an electric row is "powered": it shows the squares
-// it would attack (same targeting as a real attack, wrapping included) as a
-// soft tint in its player's color, under the tokens. A square in range of
-// both players' powered shapes shows the two colors mixed. Circles have no
-// range. Rebuilt whenever the electric rows are.
-const RANGE_OVERLAY_LIFT = 0.004;
-const RANGE_OPACITY_ONE = 0.5;
-const RANGE_OPACITY_BOTH = 0.62;
-const rangeOverlays = new Map(); // sticker -> overlay mesh
+// --- Attack range paint ------------------------------------------------------
+// Every placed shape paints its own square and every square it attacks (same
+// targeting as a real attack) in its player's color. A square painted by both
+// players shows the two colors mixed. Circles have no range, so only their own
+// square is painted. Rebuilt whenever shapes are placed, destroyed or moved.
+function refreshRangePaint() {
+  for (const sticker of stickers) sticker.userData.rangeFlags = null;
+  for (const sticker of stickers) {
+    const player = sticker.userData.owner;
+    if (player !== 0 && player !== 1) continue;
+    if (!sticker.userData.token || sticker.userData.hp <= 0) continue;
+    for (const target of attackTargetsFor(sticker)) {
+      if (!target.userData.rangeFlags) target.userData.rangeFlags = [false, false];
+      target.userData.rangeFlags[player] = true;
+    }
+  }
+  for (const sticker of stickers) paintSticker(sticker, false);
+}
 
-function overlayFor(sticker) {
-  let overlay = rangeOverlays.get(sticker);
+// --- Hover preview ------------------------------------------------------------
+// With a shape selected, hovering an empty square outlines that square and the
+// squares the shape would attack from there (using the Triangle's current
+// facing), in the current player's color. It is a brighter, outlined overlay
+// so it never looks like the permanent paint.
+const PREVIEW_LIFT = 0.006;
+const PREVIEW_OPACITY_SQUARE = 0.95;
+const PREVIEW_OPACITY_RANGE = 0.7;
+const previewOverlays = new Map(); // sticker -> overlay mesh
+
+function makePreviewTexture(size) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, size, size);
+  const inset = size * 0.05;
+  roundedRectPath(ctx, inset, inset, size - inset * 2, size - inset * 2, size * 0.1);
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  ctx.fill();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = size * 0.06;
+  ctx.lineJoin = "round";
+  ctx.stroke();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+const previewTexture = makePreviewTexture(256);
+
+function previewOverlayFor(sticker) {
+  let overlay = previewOverlays.get(sticker);
   if (!overlay) {
     overlay = new THREE.Mesh(
       stickerGeometry,
       new THREE.MeshBasicMaterial({
-        map: stickerTexture,
+        map: previewTexture,
         transparent: true,
         depthWrite: false,
         toneMapped: false,
@@ -2182,51 +2237,32 @@ function overlayFor(sticker) {
         polygonOffsetUnits: -1,
       }),
     );
-    overlay.position.z = RANGE_OVERLAY_LIFT;
+    overlay.position.z = PREVIEW_LIFT;
     overlay.raycast = () => {}; // clicks and hover go to the sticker underneath
     overlay.visible = false;
-    overlay.name = "rangeTint";
+    overlay.name = "previewTint";
     sticker.add(overlay);
-    rangeOverlays.set(sticker, overlay);
+    previewOverlays.set(sticker, overlay);
   }
   return overlay;
 }
 
-/** Which squares are in range of a powered shape, per player: Map<sticker, [p0, p1]>. */
-function computePoweredRange() {
-  const reach = new Map();
-  const powered = new Set();
-  for (const run of electricRuns) for (const s of run.stickers) powered.add(s);
-  for (const s of powered) {
-    const player = s.userData.owner;
-    if (player !== 0 && player !== 1) continue;
-    for (const target of attackTargetsFor(s)) {
-      if (!reach.has(target)) reach.set(target, [false, false]);
-      reach.get(target)[player] = true;
-    }
-  }
-  return reach;
+function hidePreview() {
+  for (const overlay of previewOverlays.values()) overlay.visible = false;
 }
 
-function updateRangeTint() {
-  const reach = computePoweredRange();
-  for (const sticker of stickers) {
-    const flags = reach.get(sticker);
-    if (!flags && !rangeOverlays.has(sticker)) continue;
-    const overlay = overlayFor(sticker);
-    if (!flags) {
-      overlay.visible = false;
-      continue;
-    }
+/** Outline `sticker` and the squares `shapeId` would attack from it. */
+function showPreview(sticker, shapeId, heading) {
+  hidePreview();
+  const color = PLAYER_COLORS[currentPlayer].clone().lerp(new THREE.Color(0xffffff), 0.15);
+  const show = (target, opacity) => {
+    const overlay = previewOverlayFor(target);
+    overlay.material.color.copy(color);
+    overlay.material.opacity = opacity;
     overlay.visible = true;
-    if (flags[0] && flags[1]) {
-      overlay.material.color.copy(PLAYER_COLORS[0]).lerp(PLAYER_COLORS[1], 0.5);
-      overlay.material.opacity = RANGE_OPACITY_BOTH;
-    } else {
-      overlay.material.color.copy(PLAYER_COLORS[flags[0] ? 0 : 1]);
-      overlay.material.opacity = RANGE_OPACITY_ONE;
-    }
-  }
+  };
+  for (const target of attackTargetsFor(sticker, shapeId, heading)) show(target, PREVIEW_OPACITY_RANGE);
+  show(sticker, PREVIEW_OPACITY_SQUARE);
 }
 
 function refreshElectric() {
@@ -2235,7 +2271,7 @@ function refreshElectric() {
   for (const belt of diagonalBelts) runsOnPath(belt, true);
   for (const path of faceDiagonals) runsOnPath(path, false);
   rebuildElectricMeshes();
-  updateRangeTint();
+  refreshRangePaint();
 }
 
 // Each bolt is three stacked tubes: a soft wide glow in the player's color,
@@ -2514,12 +2550,14 @@ function updateElectricFx(time) {
 // lift, no scale, no slam. The hit (damage + particles) lands the moment the
 // spin finishes. Triangle: it slides back a little (flat on the surface, away
 // from the way it faces), then lunges forward to its spot, and the hit lands
-// on that forward strike. Attackers go one at a time.
+// on that forward strike, then it turns 90 degrees clockwise (flat, as seen
+// from outside the face) and keeps that facing for good. Attackers go one at a time.
 const ATTACK_MS = 400; // the spin, eased in and out
 const ATTACK_SPIN_TURNS = 1; // exactly one full turn
 const TRIANGLE_PULL_MS = 240; // slide back (ease-out)
 const TRIANGLE_LUNGE_MS = 160; // lunge forward (ease-in), hit at the end
 const TRIANGLE_PULL_DISTANCE = 0.26; // how far it slides back
+const TRIANGLE_TURN_MS = 150; // after the hit it turns a quarter turn clockwise
 const ATTACK_PAUSE_MS = 200; // short breather before the next attacker
 
 // --- Particles (flat cartoon bursts, pooled, unlit) -------------------------
@@ -2797,6 +2835,39 @@ function popDestroy(sticker) {
  * the surface. The hit lands when the spin ends. Resolve when the motion (and
  * any destroy pops) are done.
  */
+/**
+ * After a Triangle attacks, it turns 90 degrees clockwise (seen from outside
+ * the face), flat on the surface. Its stored facing changes for good, so its
+ * next attack, the Under attack counts and the range paint use the new way.
+ */
+function turnTriangle(attacker, token) {
+  return new Promise((resolve) => {
+    const from = attacker.userData.heading || 0;
+    const parts = ["tokenBody", "tokenOutline", "tokenCap"]
+      .map((name) => token.getObjectByName(name))
+      .filter(Boolean);
+    const start = performance.now();
+    function frame(now) {
+      const u = Math.min(1, (now - start) / TRIANGLE_TURN_MS);
+      const eased = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+      for (const part of parts) part.rotation.z = -(from + eased) * (Math.PI / 2);
+      if (u < 1) {
+        requestAnimationFrame(frame);
+        return;
+      }
+      // Still the same Triangle (it could not be destroyed by its own attack)?
+      if (attacker.userData.token === token) {
+        const next = (from + 1) % 4;
+        attacker.userData.heading = next;
+        setTokenHeading(token, next);
+        refreshElectric();
+      }
+      resolve();
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
 function animateAttacker(attacker, victimPlayer) {
   return new Promise((resolve) => {
     const token = attacker.userData.token;
@@ -2882,11 +2953,13 @@ function animateAttacker(attacker, victimPlayer) {
       });
       if (attackTiming.length > 100) attackTiming.shift();
       landHits();
-      token.userData.animating = false;
       token.rotation.z = restZ; // a whole number of turns, so no visible jump
       token.position.x = 0;
       token.position.y = 0;
-      Promise.all(pending).then(() => {
+      // A Triangle turns a quarter turn while the hit's pops play out.
+      const turned = isTriangle ? turnTriangle(attacker, token) : Promise.resolve();
+      Promise.all([...pending, turned]).then(() => {
+        token.userData.animating = false;
         refreshElectric();
         resolve();
       });
@@ -3566,9 +3639,9 @@ if (new URLSearchParams(location.search).has("test")) {
     clearStickerMark,
     triangleTargets,
     triangleDirection,
-    rangeOverlays,
-    computePoweredRange,
-    updateRangeTint,
+    previewOverlays,
+    refreshRangePaint,
+    cellColorFor,
     isAttackerShape,
     showUnderAttack(sticker, x, y) {
       updateUnderAttackLabel(sticker, { clientX: x, clientY: y });
