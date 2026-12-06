@@ -290,6 +290,7 @@ canvas {
   display: flex;
   align-items: flex-start;
   justify-content: center;
+  gap: 14px;
 }
 
 .shape-cancel {
