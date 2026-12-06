@@ -1523,7 +1523,39 @@ function endTurn(options = {}) {
   currentPlayer = 1 - currentPlayer;
   if (redeal) dealOffer();
   updateTurnUi();
-  renderHand({ from: fromPlayer, to: currentPlayer });
+  return renderHand({ from: fromPlayer, to: currentPlayer });
+}
+
+/** Is there at least one live Plus/Cross of `attackerPlayer` with a victim in range? */
+function hasPendingAttacks(victimPlayer, attackerPlayer) {
+  rebuildBelts();
+  return stickers.some(
+    (s) =>
+      isLiveAttacker(s, attackerPlayer) &&
+      attackTargetsFor(s).some((target) => target.userData.owner === victimPlayer),
+  );
+}
+
+/**
+ * Get the offers (or the cancel button) out of the way for the attack phase:
+ * the cards slide down while the space tint fades to neutral, exactly like
+ * the first half of a normal turn change. They stay gone until the turn
+ * changes.
+ */
+async function hideOffersForAttack() {
+  const token = ++handToken; // cancels any slide still in progress
+  const stillThis = () => token === handToken;
+  selectedShapeId = null;
+  handMoving = true;
+  const fromTint = snapshotSpace();
+  const toNeutral = (p) => lerpSpace(fromTint, SPACE_NEUTRAL, p);
+  if (handEl.querySelector(".shape-card")) {
+    await slideOffersDown(toNeutral, stillThis);
+  } else {
+    // Only the cancel button was showing: just fade the tint on the same clock.
+    await runSharedClock(OFFER_HIDE_MS, easeInCss, toNeutral, stillThis);
+  }
+  handEl.replaceChildren();
 }
 
 /**
@@ -1535,9 +1567,21 @@ async function finishMove(options = {}) {
   inputLocked = true;
   hideGhost();
   hideUnderAttack();
-  await runAttackPhase(currentPlayer, 1 - currentPlayer);
+  const victim = currentPlayer;
+  const attacker = 1 - currentPlayer;
+  if (!hasPendingAttacks(victim, attacker)) {
+    // No attacks: the turn changes right away.
+    inputLocked = false;
+    endTurn({ redeal: options.redeal === true });
+    return;
+  }
+  // Attacks: the offers stay hidden for the whole phase and slide back up
+  // (with the next player's tint) once every attack is done. Input stays
+  // locked until they are back.
+  await hideOffersForAttack();
+  await runAttackPhase(victim, attacker);
+  await endTurn({ redeal: options.redeal === true });
   inputLocked = false;
-  endTurn({ redeal: options.redeal === true });
 }
 
 updateTurnUi();
@@ -2246,16 +2290,11 @@ function updateElectricFx(time) {
 }
 
 // --- Attack phase -----------------------------------------------------------
-// One attack takes about a second: a short wind-up lift, a spin, the hit
-// (with particles), then a settle. Attackers go one at a time.
-// Phases, as shares of ATTACK_MS: wind-up lift, spin (slowing to a full stop),
-// a quick slam back down, then a short recovery. The hit (damage + particles)
-// lands when the shape touches down after the spin has finished.
-const ATTACK_MS = 1150;
-const ATTACK_WINDUP = 0.17; // wind-up ends, the spin starts
-const ATTACK_SPIN_END = 0.72; // the spin has come to rest
-const ATTACK_HIT = 0.8; // touchdown: the hit lands
-const ATTACK_SPIN_TURNS = 1.25; // Plus and Cross look the same every quarter turn
+// One attack is a single full spin (360 degrees) flat on the surface: no
+// lift, no scale, no slam. The hit (damage + particles) lands the moment the
+// spin finishes. Attackers go one at a time.
+const ATTACK_MS = 650; // the spin, eased in and out
+const ATTACK_SPIN_TURNS = 1; // exactly one full turn
 const ATTACK_PAUSE_MS = 200; // short breather before the next attacker
 
 // --- Particles (flat cartoon bursts, pooled, unlit) -------------------------
@@ -2529,9 +2568,9 @@ function popDestroy(sticker) {
 }
 
 /**
- * Play one attacker's motion: a short wind-up lift, then a spin around the
- * sticker normal with a slight lift and scale-up. The hit lands when the spin
- * ends. Resolve when the motion (and any destroy pops) are done.
+ * Play one attacker's motion: one full spin around the sticker normal, flat on
+ * the surface. The hit lands when the spin ends. Resolve when the motion (and
+ * any destroy pops) are done.
  */
 function animateAttacker(attacker, victimPlayer) {
   return new Promise((resolve) => {
@@ -2542,12 +2581,14 @@ function animateAttacker(attacker, victimPlayer) {
       return;
     }
     token.userData.animating = true;
+    // Flat on the surface for the whole spin: stop the idle breathing right here.
+    token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2;
+    token.scale.setScalar(1);
     const start = performance.now();
     let landed = false;
     const pending = [];
     const restZ = token.userData.split ? 0.04 : 0;
     const spinTotal = ATTACK_SPIN_TURNS * Math.PI * 2;
-    let spinEndedAt = null;
 
     function landHits() {
       if (landed) return;
@@ -2574,68 +2615,31 @@ function animateAttacker(attacker, victimPlayer) {
 
     function frame(now) {
       const u = Math.min(1, (now - start) / ATTACK_MS);
-      let spin = 0;
-      let lift = 0;
-      let scale = 1;
-      if (u < ATTACK_WINDUP) {
-        // Wind-up: rise and lean back a little.
-        const k = easeInOut(u / ATTACK_WINDUP);
-        lift = 0.1 * k;
-        scale = 1 + 0.12 * k;
-        spin = -0.3 * k;
-      } else if (u < ATTACK_SPIN_END) {
-        // Spin: speeds up, then slows right down to a full stop at the end.
-        const k = (u - ATTACK_WINDUP) / (ATTACK_SPIN_END - ATTACK_WINDUP);
-        const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
-        spin = -0.3 + (spinTotal + 0.3) * e;
-        lift = 0.1 + 0.03 * Math.sin(k * Math.PI);
-        scale = 1.12 + 0.08 * Math.sin(k * Math.PI);
-        if (spinEndedAt === null && k >= 1) spinEndedAt = now - start;
-      } else if (u < ATTACK_HIT) {
-        // Slam: drop straight down, ease-in, with a little squash.
-        const k = (u - ATTACK_SPIN_END) / (ATTACK_HIT - ATTACK_SPIN_END);
-        spin = spinTotal;
-        lift = 0.1 * (1 - k * k);
-        scale = 1.12 - 0.18 * k * k;
-      } else {
-        // Recover: spring back from the squash.
-        const k = (u - ATTACK_HIT) / (1 - ATTACK_HIT);
-        const e = 1 - (1 - k) * (1 - k);
-        spin = spinTotal;
-        lift = 0;
-        scale = 0.94 + 0.06 * e;
-      }
-      if (spinEndedAt === null && u >= ATTACK_SPIN_END) spinEndedAt = now - start;
-      token.rotation.z = restZ + spin;
-      token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2 + lift;
-      token.scale.setScalar(scale);
-
-      if (u >= ATTACK_HIT && !landed) {
-        // Note what the token looks like at the moment of the hit.
-        attackTiming.push({
-          spinEndedAt,
-          hitAt: now - start,
-          rotationAtHit: token.rotation.z - restZ - spinTotal,
-          liftAtHit: token.position.z - (SHAPE_LIFT + SHAPE_DEPTH / 2),
-          total: ATTACK_MS,
-        });
-        if (attackTiming.length > 100) attackTiming.shift();
-      }
-      if (u >= ATTACK_HIT) landHits();
+      // One full turn around the sticker normal, easing in and out.
+      const eased = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+      token.rotation.z = restZ + spinTotal * eased;
 
       if (u < 1) {
         requestAnimationFrame(frame);
-      } else {
-        landHits();
-        token.userData.animating = false;
-        token.rotation.z = restZ;
-        token.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2;
-        token.scale.setScalar(1);
-        Promise.all(pending).then(() => {
-          refreshElectric();
-          resolve();
-        });
+        return;
       }
+      // The spin has finished: now the hit lands.
+      attackTiming.push({
+        hitAt: now - start,
+        at: now,
+        rotationAtHit: token.rotation.z - restZ - spinTotal,
+        liftAtHit: token.position.z - (SHAPE_LIFT + SHAPE_DEPTH / 2),
+        scaleAtHit: token.scale.x,
+        total: ATTACK_MS,
+      });
+      if (attackTiming.length > 100) attackTiming.shift();
+      landHits();
+      token.userData.animating = false;
+      token.rotation.z = restZ; // a whole number of turns, so no visible jump
+      Promise.all(pending).then(() => {
+        refreshElectric();
+        resolve();
+      });
     }
     requestAnimationFrame(frame);
   });
@@ -3278,6 +3282,9 @@ if (new URLSearchParams(location.search).has("test")) {
     ATTACK: { ATTACK_MS, ATTACK_PAUSE_MS, ATTACK_SPIN_TURNS },
     get attackTiming() {
       return attackTiming;
+    },
+    get handMoving() {
+      return handMoving;
     },
     get sensitivity() {
       return sensitivity;
