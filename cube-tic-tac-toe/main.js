@@ -9,47 +9,59 @@ import * as THREE from "three";
 const CUBIE_SIZE = 1;
 // No air between cubies: they sit flush and read as one solid block.
 const SPACING = CUBIE_SIZE;
-// Each cubie is a solid black box that fills its grid cell. Stickers are
-// inset so a thick black rim of cubie body shows around every square —
-// including the outer silhouette edges and corners, from any angle.
-// The gap between two stickers is 2 * STICKER_MARGIN; the outer rim is
-// STICKER_MARGIN (plus the black side of the cubie when you look around
-// an edge).
-const STICKER_MARGIN = 0.09;
-const STICKER_SIZE = CUBIE_SIZE - STICKER_MARGIN * 2;
-// Sit the sticker just outside the cubie face so it does not z-fight (flicker).
-const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.008;
+// Each cubie is a solid black box that fills its grid cell, with a flat square
+// sticker on each outer face. All the black lines are the same width, GAP:
+// between neighboring stickers AND around the outer edge of the cube. On a
+// 3x3 row: 3 stickers + 2 inner gaps + 2 outer borders = 3 cells, so
+// STICKER_SIZE = (3 - 4 * GAP) / 3. The stickers are then 1 - GAP/3 apart
+// (not 1), so each sticker is nudged toward the middle of its face by GAP/3
+// per grid step (see addSticker).
+const GAP = 0.14;
+const STICKER_SIZE = (3 * CUBIE_SIZE - 4 * GAP) / 3;
+const STICKER_NUDGE = GAP / 3;
+// Sit the sticker well outside the cubie face so it never z-fights (flickers),
+// even on a low-precision depth buffer.
+const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.02;
 
 // Flat cream for empty squares. Material.color tints the white fill of
 // the sticker texture; the black outline in the texture stays black.
 const CREAM_COLOR = new THREE.Color(0xf3e4c4);
 // Flat black cube body, also the grid between stickers.
 const BODY_COLOR = new THREE.Color(0x141414);
-// Player 1 is black, player 2 is white. A black token gets a light rim and a
-// white token a black outline, so both read on any sticker color.
-const PLAYER_COLORS = [new THREE.Color(0x1b1b21), new THREE.Color(0xf7f7f4)];
-const PLAYER_COLOR_CSS = ["#1b1b21", "#f7f7f4"];
-const PLAYER_RIM_CSS = ["#f2f2f2", "#141414"]; // outline / rim color per player
-const PLAYER_RIM_COLORS = [new THREE.Color(0xf0f0f0), BODY_COLOR];
-const MIX_COLOR = new THREE.Color(0x8a8a8a); // where both players' paint overlaps
-// Classic Rubik's cube colors: white/yellow, red/orange and blue/green are
-// opposite pairs. The color belongs to the sticker, so it travels with twists.
+// Bright, readable player colors: player 1 red, player 2 blue.
+const PLAYER_COLORS = [new THREE.Color(0xe8264a), new THREE.Color(0x1fb3d9)];
+const PLAYER_COLOR_CSS = ["#e8264a", "#1fb3d9"];
+const PLAYER_RIM_CSS = ["#141414", "#141414"]; // tokens keep a black outline
+const PLAYER_RIM_COLORS = [BODY_COLOR, BODY_COLOR];
+// Where both players' paint overlaps: the average of red and blue (purple).
+// Mixed in plain sRGB (the hex values as you see them), not in linear light.
+function mixCss(cssA, cssB, t) {
+  const ch = (css, i) => parseInt(css.slice(1 + i * 2, 3 + i * 2), 16);
+  let out = "#";
+  for (let i = 0; i < 3; i++) out += Math.round(ch(cssA, i) + (ch(cssB, i) - ch(cssA, i)) * t).toString(16).padStart(2, "0");
+  return out;
+}
+const MIX_CSS = mixCss(PLAYER_COLOR_CSS[0], PLAYER_COLOR_CSS[1], 0.5);
+// Rubik's cube colors, same layout as a real cube (white/yellow, red/orange and
+// blue/green are opposite pairs) but muted: a little gray and a little dim, so
+// the bright red and blue shapes and paint stand out on every face. The color
+// belongs to the sticker, so it travels with twists.
 const FACE_COLORS = {
-  front: 0x009b48, // green
-  back: 0x0051ba, // blue
-  right: 0xc41e3a, // red
-  left: 0xff5800, // orange
-  top: 0xf4f4f0, // white
-  bottom: 0xffd500, // yellow
+  front: 0x8ab394, // green
+  back: 0x8aa0bd, // blue
+  right: 0xc58c91, // red
+  left: 0xd1a07c, // orange
+  top: 0xd8d8d2, // white
+  bottom: 0xd8cc8a, // yellow
 };
 // Slight flat shade per face so the cube still reads as 3D, with no lights.
 const FACE_SHADE = {
   front: 1.0,
   back: 0.9,
-  right: 0.94,
-  left: 0.9,
-  top: 1.0,
-  bottom: 0.88,
+  right: 0.93,
+  left: 0.88,
+  top: 1.06,
+  bottom: 0.84,
 };
 // Pixels the pointer must travel from a sticker before it counts as a twist
 // drag (less than this is a click). A bit higher so a short flick is ignored.
@@ -178,8 +190,6 @@ function cellColorFor(sticker) {
 
 /** A darker, flat side-tint of a player color (no lighting). */
 function sideColorFor(color) {
-  // A near-black token gets a mid-gray side band, so its edge still reads.
-  if (color.r + color.g + color.b < 0.45) return new THREE.Color(0x4c4c56);
   const side = color.clone();
   side.multiplyScalar(0.55);
   return side;
@@ -214,37 +224,19 @@ function roundedRectPath(ctx, x, y, w, h, radius) {
 }
 
 /**
- * Paint a cream-ready sticker: a white rounded fill with a thick black
- * outline. Material.color tints the white to cream, a face shade, or a
- * player tint. The black outline and the black padding stay black.
+ * Paint a cream-ready sticker: a plain white square with sharp corners. A thin
+ * black edge keeps the rim solid black at grazing angles. Material.color tints
+ * the white to the sticker's Rubik's color (shaded per face).
  */
 function makeStickerTexture(size) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d");
-  // Opaque black padding so any tiny seam between stickers stays a grid line.
   ctx.fillStyle = "#141414";
   ctx.fillRect(0, 0, size, size);
-
-  // Modest cartoon outline only. The thick grid is the inset cubie body,
-  // so this stroke stays thin or it would double the black between squares.
-  const stroke = size * 0.05;
-  const inset = stroke * 0.6;
-  const radius = size * 0.12;
-  roundedRectPath(
-    ctx,
-    inset,
-    inset,
-    size - inset * 2,
-    size - inset * 2,
-    radius,
-  );
+  const edge = Math.max(2, size * 0.012);
   ctx.fillStyle = "#ffffff";
-  ctx.fill();
-  ctx.strokeStyle = "#141414";
-  ctx.lineWidth = stroke;
-  ctx.lineJoin = "round";
-  ctx.stroke();
+  ctx.fillRect(edge, edge, size - edge * 2, size - edge * 2);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
@@ -427,33 +419,29 @@ function makeBlobTexture(kind) {
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x000000);
 
-// The backdrop follows the turn: the black player's turn is a dark space with
-// WHITE stars, the white player's turn is a very light space with BLACK stars.
-// `light` (0..1) is how light the backdrop is; it also decides the star color
-// and the UI text color, so everything fades together on the same clock.
-// Between turns (and during attacks) the space sits at a neutral dark.
+// Deep, soft space tints in each player's color, always with white stars.
+// Halo colors match the player; the glow itself stays behind the cube (see
+// placeSpaceHalo). Between turns and during attacks the space fades to black.
 const SPACE_NEUTRAL = {
-  bg: new THREE.Color(0x0e0e11),
+  bg: new THREE.Color(0x000000),
   halo: new THREE.Color(0x000000),
   opacity: 0,
-  light: 0,
 };
 const SPACE_PLAYER = [
-  { bg: new THREE.Color(0x07070a), halo: new THREE.Color(0x8d93a3), opacity: 0.3, light: 0 },
-  { bg: new THREE.Color(0xf1f1ec), halo: new THREE.Color(0x000000), opacity: 0, light: 1 },
+  { bg: new THREE.Color(0x20050a), halo: new THREE.Color(0xe8264a), opacity: 0.42 },
+  { bg: new THREE.Color(0x051d23), halo: new THREE.Color(0x1fb3d9), opacity: 0.42 },
 ];
 const spaceNow = {
   bg: SPACE_PLAYER[0].bg.clone(),
   halo: SPACE_PLAYER[0].halo.clone(),
   opacity: SPACE_PLAYER[0].opacity,
-  light: SPACE_PLAYER[0].light,
 };
 
 const camera = new THREE.PerspectiveCamera(
   50,
   window.innerWidth / window.innerHeight,
-  0.1,
-  200, // far enough to see the star shell
+  0.5, // a bigger near plane keeps depth precision high (no z-fighting)
+  120, // far enough to see the star shell (radius 80) from any zoom
 );
 // Start at a 3/4 view so you can see three faces at once.
 camera.position.set(5.9, 4.5, 7.05);
@@ -502,26 +490,13 @@ scene.add(spaceHalo);
 scene.background.copy(spaceNow.bg);
 
 /** Paint the backdrop and the halo. `spaceNow` is the current displayed tint. */
-function applySpaceColors(bg, halo, opacity, light = 0) {
+function applySpaceColors(bg, halo, opacity) {
   spaceNow.bg.copy(bg);
   spaceNow.halo.copy(halo);
   spaceNow.opacity = opacity;
-  spaceNow.light = light;
   scene.background.copy(bg);
   spaceHalo.material.color.copy(halo);
   spaceHalo.material.opacity = opacity;
-  // Stars: white on the dark space, black on the light one (they fade between).
-  for (const mat of starMaterials) {
-    mat.color.setScalar(1 - light);
-    mat.opacity = 1 - 0.1 * light;
-  }
-  // UI text: light on dark, dark on light, with a contrasting outline/shadow.
-  const fg = Math.round(244 - (244 - 20) * light);
-  const inv = Math.round(20 + (244 - 20) * light);
-  const root = document.documentElement.style;
-  root.setProperty("--ui-fg", "rgb(" + fg + "," + fg + "," + fg + ")");
-  root.setProperty("--ui-fg-inv", "rgb(" + inv + "," + inv + "," + inv + ")");
-  root.setProperty("--ui-shadow", "rgba(" + inv + "," + inv + "," + inv + ",0.85)");
 }
 
 /** Blend from one space tint to another. `progress` is 0..1. */
@@ -530,7 +505,6 @@ function lerpSpace(from, to, progress) {
     from.bg.clone().lerp(to.bg, progress),
     from.halo.clone().lerp(to.halo, progress),
     from.opacity + (to.opacity - from.opacity) * progress,
-    from.light + (to.light - from.light) * progress,
   );
 }
 
@@ -539,7 +513,6 @@ function snapshotSpace() {
     bg: spaceNow.bg.clone(),
     halo: spaceNow.halo.clone(),
     opacity: spaceNow.opacity,
-    light: spaceNow.light,
   };
 }
 
@@ -559,7 +532,6 @@ function placeSpaceHalo() {
 const starDot = makeSoftDotTexture(32);
 const starGroup = new THREE.Group();
 scene.add(starGroup);
-const starMaterials = []; // their color flips between white and black with the backdrop
 
 function addStarLayer(count, radius, size, brightness) {
   const positions = new Float32Array(count * 3);
@@ -595,18 +567,16 @@ function addStarLayer(count, radius, size, brightness) {
       vertexColors: true,
       transparent: true,
       depthWrite: false,
-      // Normal blending (not additive) so dark stars can show on a light backdrop.
-      blending: THREE.NormalBlending,
+      blending: THREE.AdditiveBlending,
       sizeAttenuation: true,
     }),
   );
-  starMaterials.push(points.material);
   starGroup.add(points);
 }
 
 addStarLayer(1100, 80, 0.45, 0.85);
 addStarLayer(180, 80, 0.85, 1.15);
-applySpaceColors(spaceNow.bg, spaceNow.halo, spaceNow.opacity, spaceNow.light);
+applySpaceColors(spaceNow.bg, spaceNow.halo, spaceNow.opacity);
 
 // --- Look around (like rubikschess) -----------------------------------------
 // This copies how https://htwins.net/rubikschess/ turns its board: two plain
@@ -677,8 +647,12 @@ function resetLook() {
 }
 
 // --- Idle auto-spin ----------------------------------------------------------
-// After 5 seconds with no input (and nothing animating), the camera slowly
-// circles the cube. Any input stops it right away and restarts the 5 seconds.
+// After 5 seconds without a real action (and nothing animating), the camera
+// slowly circles the cube. Only real actions stop it and restart the 5 seconds:
+//  - looking around (right-drag, two-finger scroll, pinch / ctrl+wheel, two-finger touch),
+//  - choosing a shape (offer card, cancel, turning a held Triangle, placing a shape),
+//  - twisting a layer (dragging a side of the cube).
+// Plain mouse movement, hovering, clicking empty space and other keys do not.
 const IDLE_SPIN_DELAY_MS = 5000;
 const IDLE_SPIN_DEG_PER_SEC = 7;
 const IDLE_SPIN_EASE_IN_S = 1.6; // eases in gently
@@ -689,12 +663,14 @@ let idleSpinAmount = 0; // 0 = still, 1 = full speed
 function markInput() {
   lastInputAt = performance.now();
 }
-for (const type of ["pointerdown", "pointermove", "pointerup", "wheel", "keydown", "touchstart", "touchmove"]) {
-  window.addEventListener(type, markInput, { capture: true, passive: true });
-}
 
-/** Called every frame. `busy` is true while a twist, attack or slide is running. */
-function updateIdleSpin(dt, busy) {
+/**
+ * Called every frame. `busy` is true while anything is moving or being dragged
+ * (the spin never runs then). `acting` is true while a real action is going on
+ * (twist, attack, slide, look-around drag); the 5 seconds start after it ends.
+ */
+function updateIdleSpin(dt, busy, acting) {
+  if (acting) markInput();
   const idle = !busy && performance.now() - lastInputAt >= IDLE_SPIN_DELAY_MS;
   if (idle) idleSpinAmount = Math.min(1, idleSpinAmount + dt / IDLE_SPIN_EASE_IN_S);
   else idleSpinAmount = Math.max(0, idleSpinAmount - dt / IDLE_SPIN_EASE_OUT_S);
@@ -803,8 +779,8 @@ const stickers = [];
 const cubieMeshes = [];
 
 const stickerTexture = makeStickerTexture(256);
-const crackTextures = [makeCrackTexture("#f0f0f0"), makeCrackTexture("#141414")]; // per player
-const chipTextures = [makeChipTexture("#f0f0f0"), makeChipTexture("#141414")];
+const crackTextures = [makeCrackTexture("#141414"), makeCrackTexture("#141414")]; // per player
+const chipTextures = [makeChipTexture("#141414"), makeChipTexture("#141414")];
 const blobTextures = [0, 1, 2, 3].map(makeBlobTexture);
 
 // The 27 cubies are a flat black body packed into one block.
@@ -825,44 +801,49 @@ const stickerMaterial = new THREE.MeshBasicMaterial({
 // top of the sticker's Rubik's color: black for player 1, white for player 2,
 // gray where both overlap. Own squares are solid; range squares are see-through
 // with a clear rim, so both read on every sticker color.
-function makePaintTexture({ fill, fillAlpha, rimOuter, rimInner = null, inset = 0.12 }) {
+/**
+ * A mark: the sticker's whole face painted in one color (same size and sharp
+ * corners as the sticker). Like the sticker texture it keeps a hairline of
+ * black at the very edge, so the black rims stay solid at any angle.
+ */
+function makePaintTexture({ fill, fillAlpha = 1 }) {
   const size = 256;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, size, size);
-  const edge = size * inset;
-  const radius = size * 0.1;
-  roundedRectPath(ctx, edge, edge, size - edge * 2, size - edge * 2, radius);
+  const edge = Math.max(2, size * 0.012); // same hairline as the sticker texture
+  ctx.fillStyle = "#141414";
+  ctx.fillRect(0, 0, size, size);
   ctx.globalAlpha = fillAlpha;
   ctx.fillStyle = fill;
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = rimOuter;
-  ctx.lineWidth = size * 0.045;
-  ctx.stroke();
-  if (rimInner) {
-    const e2 = edge + size * 0.045;
-    roundedRectPath(ctx, e2, e2, size - e2 * 2, size - e2 * 2, radius * 0.8);
-    ctx.strokeStyle = rimInner;
-    ctx.lineWidth = size * 0.022;
-    ctx.stroke();
-  }
+  ctx.fillRect(edge, edge, size - edge * 2, size - edge * 2);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
   return texture;
 }
 
+// Own squares cover the whole sticker in the solid player color. Range squares
+// cover it too, in an opaque, slightly softer version of the color (22% toward
+// mid gray), so they look the same on every face color but are still clearly
+// red/blue/purple and far from the muted Rubik colors. Overlaps are purple
+// (and a softer purple for range).
+const RANGE_SOFTEN = 0.22;
+const softCss = (css) => mixCss(css, "#707070", RANGE_SOFTEN);
+const RANGE_CSS = [softCss(PLAYER_COLOR_CSS[0]), softCss(PLAYER_COLOR_CSS[1])];
+const MIX_RANGE_CSS = softCss(MIX_CSS);
 const paintTextures = {
-  own0: makePaintTexture({ fill: "#1b1b21", fillAlpha: 1, rimOuter: "#f2f2f2" }),
-  own1: makePaintTexture({ fill: "#f7f7f4", fillAlpha: 1, rimOuter: "#141414" }),
-  rng0: makePaintTexture({ fill: "#1b1b21", fillAlpha: 0.55, rimOuter: "#f2f2f2", inset: 0.2 }),
-  rng1: makePaintTexture({ fill: "#f7f7f4", fillAlpha: 0.6, rimOuter: "#141414", inset: 0.2 }),
-  mixOwn: makePaintTexture({ fill: "#8a8a8a", fillAlpha: 1, rimOuter: "#141414", rimInner: "#f2f2f2" }),
-  mixRange: makePaintTexture({ fill: "#8a8a8a", fillAlpha: 0.8, rimOuter: "#141414", rimInner: "#f2f2f2", inset: 0.2 }),
+  own0: makePaintTexture({ fill: PLAYER_COLOR_CSS[0], fillAlpha: 1 }),
+  own1: makePaintTexture({ fill: PLAYER_COLOR_CSS[1], fillAlpha: 1 }),
+  rng0: makePaintTexture({ fill: RANGE_CSS[0], fillAlpha: 1 }),
+  rng1: makePaintTexture({ fill: RANGE_CSS[1], fillAlpha: 1 }),
+  mixOwn: makePaintTexture({ fill: MIX_CSS, fillAlpha: 1 }),
+  mixRange: makePaintTexture({ fill: MIX_RANGE_CSS, fillAlpha: 1 }),
 };
-const PAINT_LIFT = 0.003;
+const PAINT_LIFT = 0.012;
 const paintOverlays = new Map(); // sticker -> overlay mesh
 
 /** Show the right inner tile on a sticker (or none) from its owner and range flags. */
@@ -967,6 +948,14 @@ function addSticker(cubie, face, i, j, k) {
     sticker.position.set(0, -STICKER_OFFSET, 0);
     sticker.rotation.x = Math.PI / 2;
   }
+
+  // Nudge toward the middle of the face (see GAP): in-plane part of the cubie's
+  // grid position, scaled. Cubies turn rigidly, so this stays correct after twists.
+  const axes = { x: i, y: j, z: k };
+  const normalAxis = { front: "z", back: "z", right: "x", left: "x", top: "y", bottom: "y" }[face];
+  sticker.position.x -= (normalAxis === "x" ? 0 : axes.x) * STICKER_NUDGE;
+  sticker.position.y -= (normalAxis === "y" ? 0 : axes.y) * STICKER_NUDGE;
+  sticker.position.z -= (normalAxis === "z" ? 0 : axes.z) * STICKER_NUDGE;
 
   cubie.add(sticker);
   sticker.material.color.copy(shadeForFace(sticker.userData.home, face));
@@ -1181,7 +1170,6 @@ function updateTurnUi() {
   turnLabel.textContent = "Player " + (currentPlayer + 1) + "'s turn";
   // Black or white text with the opposite outline, so it reads on either backdrop.
   turnLabel.style.color = PLAYER_COLOR_CSS[currentPlayer];
-  turnLabel.style.setProperty("--turn-stroke", PLAYER_RIM_CSS[currentPlayer]);
   document.documentElement.style.setProperty(
     "--player-color",
     PLAYER_COLOR_CSS[currentPlayer],
@@ -1312,6 +1300,7 @@ function rotateSelectedShape(steps = 1) {
   if (inputLocked || handMoving) return false;
   if (selectedShapeId === null || !isRotatableShape(selectedShapeId)) return false;
   placeHeading = (((placeHeading + steps) % 4) + 4) % 4;
+  markInput();
   updateGhost();
   return true;
 }
@@ -1338,6 +1327,7 @@ function buildHand() {
     cancel.addEventListener("click", () => {
       if (inputLocked || handMoving) return;
       selectedShapeId = null;
+      markInput();
       renderHand();
     });
     slot.appendChild(cancel);
@@ -1393,6 +1383,7 @@ function buildHand() {
     card.addEventListener("click", () => {
       if (handMoving || inputLocked) return;
       selectedShapeId = shape.id;
+      markInput(); // choosing a shape stops the idle spin
       renderHand();
     });
     handEl.appendChild(card);
@@ -1442,7 +1433,7 @@ async function renderHand(tintSwap = null) {
 
   if (tintSwap && stillThis()) {
     const end = SPACE_PLAYER[tintSwap.to];
-    applySpaceColors(end.bg, end.halo, end.opacity, end.light);
+    applySpaceColors(end.bg, end.halo, end.opacity);
   }
   handMoving = false;
   updateGhost();
@@ -1532,15 +1523,27 @@ const TOKEN_GEOM = {
 // Cross is the plus, turned 45° in the sticker plane.
 TOKEN_GEOM.cross = TOKEN_GEOM.plus;
 
+// Token layers, front to back (z along the sticker's outward normal):
+//   cap (colored top)  ...  z = SHAPE_DEPTH/2 + CAP_LIFT
+//   side band (extrusion, its flat faces are not drawn)  ...  z up to SHAPE_DEPTH/2
+//   black hull (outline)  ...  front face OUTLINE_SETBACK behind the band's top
+// The hull's back stays where it always was (just above the sticker).
+const CAP_LIFT = 0.004;
+const OUTLINE_SETBACK = 0.02;
+const _hullFront = SHAPE_DEPTH / 2 - OUTLINE_SETBACK;
+const _hullBack = -SHAPE_OUTLINE * 0.65 - (SHAPE_DEPTH + SHAPE_OUTLINE * 1.4) / 2;
+const OUTLINE_DEPTH = _hullFront - _hullBack;
+const OUTLINE_CENTER_Z = (_hullFront + _hullBack) / 2;
+
 const TOKEN_OUTLINE_GEOM = {
-  circle: makeExtrude(makeDiscShape(SHAPE_FOOTPRINT * 0.5 + SHAPE_OUTLINE), SHAPE_DEPTH + SHAPE_OUTLINE * 1.4),
+  circle: makeExtrude(makeDiscShape(SHAPE_FOOTPRINT * 0.5 + SHAPE_OUTLINE), OUTLINE_DEPTH),
   plus: makeExtrude(
     makePlusShape(SHAPE_FOOTPRINT + SHAPE_OUTLINE * 2, SHAPE_FOOTPRINT * 0.32 + SHAPE_OUTLINE * 2),
-    SHAPE_DEPTH + SHAPE_OUTLINE * 1.4,
+    OUTLINE_DEPTH,
   ),
   triangle: makeExtrude(
     makeTriangleShape(TRIANGLE_W, TRIANGLE_H, SHAPE_OUTLINE),
-    SHAPE_DEPTH + SHAPE_OUTLINE * 1.4,
+    OUTLINE_DEPTH,
   ),
 };
 TOKEN_OUTLINE_GEOM.cross = TOKEN_OUTLINE_GEOM.plus;
@@ -1553,6 +1556,11 @@ function makeSideMaterial(color, opacity) {
     opacity,
     depthWrite: opacity >= 1,
   });
+}
+
+/** The extrusion's flat front/back faces are never drawn: the cap is the top. */
+function makeFacesMaterial() {
+  return new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, toneMapped: false });
 }
 
 function makeTopMaterial(color, opacity) {
@@ -1599,15 +1607,18 @@ function makeShapeToken(shapeId, player, opacity = 1, heading = 0) {
   };
 
   const outline = new THREE.Mesh(TOKEN_OUTLINE_GEOM[shapeId], makeOutlineMaterial(opacity, player));
-  // Keep the black hull a little behind so it rims the sides, not the top face.
-  outline.position.z = -SHAPE_OUTLINE * 0.65;
+  // The black hull sits clearly BEHIND the colored cap (OUTLINE_SETBACK): it
+  // rims the sides and the edge, and can never cover or fight with the top.
+  outline.position.z = OUTLINE_CENTER_Z;
+  outline.renderOrder = 1;
   outline.raycast = () => {};
   outline.name = "tokenOutline";
   group.add(outline);
 
   // The extruded block is the darker side band (we don't rely on geometry groups).
-  const body = new THREE.Mesh(TOKEN_GEOM[shapeId], makeSideMaterial(color, opacity));
+  const body = new THREE.Mesh(TOKEN_GEOM[shapeId], [makeFacesMaterial(), makeSideMaterial(color, opacity)]);
   body.name = "tokenBody";
+  body.renderOrder = 2;
   group.add(body);
 
   // A flat, bright cap sits on the front so the player's color pops.
@@ -1618,8 +1629,9 @@ function makeShapeToken(shapeId, player, opacity = 1, heading = 0) {
         ? makeTriangleShape(TRIANGLE_W, TRIANGLE_H)
         : makePlusShape(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT * 0.32);
   const cap = new THREE.Mesh(makeCapGeometry(capShape), makeTopMaterial(color, opacity));
-  cap.position.z = SHAPE_DEPTH / 2 + 0.001;
+  cap.position.z = SHAPE_DEPTH / 2 + CAP_LIFT;
   cap.name = "tokenCap";
+  cap.renderOrder = 3; // always drawn last, on top of its outline and side band
   group.add(cap);
 
   if (shapeId === "cross") {
@@ -1712,6 +1724,7 @@ function setTokenOpacity(token, opacity) {
     if (!child.material) return;
     const mats = Array.isArray(child.material) ? child.material : [child.material];
     for (const mat of mats) {
+      if (mat.colorWrite === false) continue; // the never-drawn flat faces of the band
       mat.transparent = opacity < 1;
       mat.opacity = opacity;
       mat.depthWrite = opacity >= 1;
@@ -1781,6 +1794,7 @@ let placeCounter = 0; // grows with every placement; lower = survived longer
 let placeHeading = 0; // which way a Rotate shape (Triangle) will face when placed
 
 function placeShape(sticker, shapeId, player, heading = 0) {
+  markInput();
   sticker.userData.owner = player;
   sticker.userData.heading = isRotatableShape(shapeId) ? heading : 0;
   sticker.userData.placedAt = ++placeCounter;
@@ -2373,13 +2387,13 @@ function refreshRangePaint() {
 // squares the shape would attack from there (using the Triangle's current
 // facing), in the current player's color. It is a brighter, outlined overlay
 // so it never looks like the permanent paint.
-const PREVIEW_LIFT = 0.006;
+const PREVIEW_LIFT = 0.022;
 const previewOverlays = new Map(); // sticker -> overlay mesh
 
 /**
- * Preview tiles: a bigger, thicker-rimmed tile than the permanent paint, in
- * the current player's colors (black with a light rim, or white with a dark
- * rim). The hovered square itself is stronger than the range squares.
+ * Preview tiles: the whole sticker like the permanent marks, but a see-through, light
+ * tint of the current player's color (no rims). The hovered square itself is
+ * stronger than the range squares.
  */
 function makePreviewTexture(player, strong) {
   const size = 256;
@@ -2387,24 +2401,17 @@ function makePreviewTexture(player, strong) {
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, size, size);
-  const inset = size * 0.05;
-  roundedRectPath(ctx, inset, inset, size - inset * 2, size - inset * 2, size * 0.1);
-  ctx.globalAlpha = strong ? 0.85 : 0.5;
-  ctx.fillStyle = PLAYER_COLOR_CSS[player];
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.lineJoin = "round";
-  // Thick rim: the player's rim color outside, a thin opposite line inside.
-  ctx.strokeStyle = PLAYER_RIM_CSS[player];
-  ctx.lineWidth = size * 0.075;
-  ctx.stroke();
-  const e2 = inset + size * 0.06;
-  roundedRectPath(ctx, e2, e2, size - e2 * 2, size - e2 * 2, size * 0.07);
-  ctx.strokeStyle = PLAYER_COLOR_CSS[player];
-  ctx.lineWidth = size * 0.025;
-  ctx.stroke();
+  // A brighter tint of the player's color, see-through, so it reads as
+  // "this is where it would go".
+  const bright = PLAYER_COLORS[player].clone().lerp(new THREE.Color(0xffffff), strong ? 0.45 : 0.3);
+  const inset = 0; // the whole sticker, like the permanent marks
+  ctx.globalAlpha = strong ? 0.92 : 0.7;
+  ctx.fillStyle = "#" + bright.getHexString();
+  ctx.fillRect(inset, inset, size - inset * 2, size - inset * 2);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
   return texture;
 }
 const previewTextures = {
@@ -2473,12 +2480,11 @@ const BOLT_LIFT = SHAPE_LIFT + SHAPE_DEPTH + 0.08; // how far the bolt floats of
 const BOLT_ZIG = 0.05; // sideways wiggle of the zig-zag
 const BOLT_RADIAL = 6;
 
-// Black player: black core, light outline, dark glow. White player: white
-// core, black outline, light glow. Both read on every sticker color.
+// Electric lines: a bright player-colored core, a black outline, a soft glow.
 const _boltCoreMats = PLAYER_COLORS.map(
   (color) =>
     new THREE.MeshBasicMaterial({
-      color: color.clone(),
+      color: color.clone().lerp(new THREE.Color(0xffffff), 0.6),
       toneMapped: false,
       transparent: true,
       opacity: 1,
@@ -2501,7 +2507,7 @@ const _boltOutlineMats = PLAYER_RIM_COLORS.map(
       color: color.clone(),
       toneMapped: false,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.92,
       depthWrite: false,
     }),
 );
@@ -3537,6 +3543,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
   // Right-drag: free look. Middle-drag: dolly / zoom.
   if (event.button === 2 || event.button === 1) {
     if (inputLocked && event.button === 1) return;
+    markInput();
     renderer.domElement.setPointerCapture(event.pointerId);
     lookGesture = {
       type: event.button === 2 ? "rotate" : "dolly",
@@ -3697,10 +3704,9 @@ function animate() {
   starGroup.rotation.x = time * 0.0015;
 
   updateTwist(performance.now());
-  updateIdleSpin(
-    dt,
-    inputLocked || handMoving || activeTwist !== null || gesture !== null || lookDragging || lookGesture !== null,
-  );
+  const acting =
+    inputLocked || handMoving || activeTwist !== null || (gesture !== null && gesture.twisted) || lookDragging || lookGesture !== null;
+  updateIdleSpin(dt, acting || gesture !== null, acting);
   updateElectricFx(time);
   updateParticles(dt);
   placeSpaceHalo();
@@ -3837,11 +3843,16 @@ if (new URLSearchParams(location.search).has("test")) {
     set lastInputAt(value) {
       lastInputAt = value;
     },
+    get hoveredSticker() {
+      return hoveredSticker;
+    },
+    paintCss: { own: PLAYER_COLOR_CSS, rng: RANGE_CSS, mix: MIX_CSS, mixRng: MIX_RANGE_CSS },
+    GAP,
+    STICKER_SIZE,
     spaceNow,
     snapSpace(player) {
       lerpSpace(SPACE_PLAYER[player], SPACE_PLAYER[player], 0);
     },
-    starMaterials,
     paintOverlays,
     TAG_ICONS,
     get placeHeading() {

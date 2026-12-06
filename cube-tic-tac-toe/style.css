@@ -4,14 +4,6 @@
   box-sizing: border-box;
 }
 
-:root {
-  /* Set from the backdrop in main.js: light text on the dark space, dark text
-     on the light one, with the opposite color for outlines and shadows. */
-  --ui-fg: rgb(244, 244, 244);
-  --ui-fg-inv: rgb(20, 20, 20);
-  --ui-shadow: rgba(20, 20, 20, 0.85);
-}
-
 html,
 body {
   margin: 0;
@@ -70,7 +62,7 @@ canvas {
 #settings-button:hover,
 #settings-button[aria-expanded="true"] {
   background: #ffffff;
-  color: #141414;
+  color: var(--player-color, #e8264a);
 }
 
 #settings-panel {
@@ -101,13 +93,13 @@ canvas {
 }
 
 #sensitivity-value {
-  color: #141414;
+  color: var(--player-color, #e8264a);
 }
 
 #sensitivity-slider {
   width: 100%;
   margin: 10px 0 4px;
-  accent-color: #141414;
+  accent-color: var(--player-color, #e8264a);
   cursor: pointer;
 }
 
@@ -134,28 +126,24 @@ canvas {
   margin-right: 0.22em;
 }
 
-/* Black and white to match the players; each word has a contrasting outline. */
 .title-tic {
-  color: #f7f7f4;
+  color: #1fb3d9;
 }
 
 .title-tac {
-  color: #1b1b21;
-  -webkit-text-stroke: 5px #f2f2f2;
-  text-shadow: 0 3px 0 #f2f2f2;
+  color: #e8264a;
 }
 
 .title-toe {
-  color: #9a9aa2;
+  color: #fff7e8;
 }
 
 #hint {
   margin: 8px 0 0;
   font-size: 0.88rem;
   font-weight: 500;
-  color: var(--ui-fg);
-  text-shadow: 0 1px 4px var(--ui-shadow);
-  opacity: 0.85;
+  color: #f2e6c8;
+  opacity: 0.8;
 }
 
 #turn {
@@ -163,8 +151,8 @@ canvas {
   font-size: 1.35rem;
   font-weight: 700;
   paint-order: stroke fill;
-  -webkit-text-stroke: 4px var(--turn-stroke, #141414);
-  text-shadow: 0 2px 0 var(--turn-stroke, #141414);
+  -webkit-text-stroke: 4px #141414;
+  text-shadow: 0 2px 0 #141414;
 }
 
 /* Offered-shape row under the cube. The bar itself does not capture
@@ -239,8 +227,8 @@ canvas {
   display: inline-flex;
   width: 22px;
   height: 22px;
-  color: var(--ui-fg);
-  filter: drop-shadow(0 1px 3px var(--ui-shadow));
+  color: #ffffff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.85));
 }
 
 .tag-icon svg {
@@ -254,8 +242,8 @@ canvas {
   font-size: 0.95rem;
   font-weight: 600;
   line-height: 1.25;
-  color: var(--ui-fg);
-  text-shadow: 0 2px 6px var(--ui-shadow);
+  color: #ffffff;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
   white-space: nowrap;
 }
 
@@ -273,7 +261,7 @@ canvas {
 .shape-card:hover .shape-card-preview,
 .shape-card:focus-visible .shape-card-preview {
   transform: translateY(-4px) scale(1.06);
-  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--ui-fg) 70%, transparent));
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--player-color) 70%, transparent));
 }
 
 
@@ -282,8 +270,8 @@ canvas {
   margin-top: 6px;
   font-size: 1.25rem;
   font-weight: 700;
-  color: var(--ui-fg);
-  text-shadow: 0 2px 6px var(--ui-shadow);
+  color: #ffffff;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
   /* The name shows only while hovering the shape, together with tags and ability. */
   opacity: 0;
   transition: opacity 0.16s ease;
