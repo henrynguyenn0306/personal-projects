@@ -33,6 +33,10 @@ const PLAYER_COLORS = [new THREE.Color(0xe8264a), new THREE.Color(0x1fb3d9)];
 const PLAYER_COLOR_CSS = ["#e8264a", "#1fb3d9"];
 const PLAYER_RIM_CSS = ["#141414", "#141414"]; // tokens keep a black outline
 const PLAYER_RIM_COLORS = [BODY_COLOR, BODY_COLOR];
+// Neutral shapes (the Neutral tag) use this mid grey everywhere they appear
+// instead of the player color, so they stand out on red, blue, and Monochrome.
+const NEUTRAL_COLOR_CSS = "#8a8a8a";
+const NEUTRAL_COLOR = new THREE.Color(0x8a8a8a);
 // Where both players' paint overlaps: the average of red and blue (purple).
 // Mixed in plain sRGB (the hex values as you see them), not in linear light.
 function mixCss(cssA, cssB, t) {
@@ -41,7 +45,7 @@ function mixCss(cssA, cssB, t) {
   for (let i = 0; i < 3; i++) out += Math.round(ch(cssA, i) + (ch(cssB, i) - ch(cssA, i)) * t).toString(16).padStart(2, "0");
   return out;
 }
-const MIX_CSS = mixCss(PLAYER_COLOR_CSS[0], PLAYER_COLOR_CSS[1], 0.5);
+let MIX_CSS = mixCss(PLAYER_COLOR_CSS[0], PLAYER_COLOR_CSS[1], 0.5);
 // Rubik's cube colors, same layout as a real cube (white/yellow, red/orange and
 // blue/green are opposite pairs) but muted: a little gray and a little dim, so
 // the bright red and blue shapes and paint stand out on every face. The color
@@ -55,6 +59,7 @@ const FACE_COLORS = {
   bottom: 0xd8cc8a, // yellow
 };
 // Slight flat shade per face so the cube still reads as 3D, with no lights.
+// (The Rubik table; the Classic style has its own, see CUBE_STYLES.)
 const FACE_SHADE = {
   front: 1.0,
   back: 0.9,
@@ -63,6 +68,32 @@ const FACE_SHADE = {
   top: 1.06,
   bottom: 0.84,
 };
+
+// Cube color styles (chosen on the Setup screen):
+//  - rubik: the muted per-face colors above.
+//  - classic: warm wooden squares (a different wood per face, with a simple
+//    procedural wood grain drawn in code).
+//  - mono: every face one neutral grey, same muted feel and face shading.
+// Each sticker keeps `homeFace` (the face it started on), so its color travels
+// with twists in every style.
+const WOOD_COLORS = {
+  front: 0xd9a766, // oak
+  back: 0xb9753f, // cherry
+  right: 0xe3bd84, // maple
+  left: 0xa9693c, // mahogany
+  top: 0xedcb97, // pale maple
+  bottom: 0x94623a, // walnut
+};
+const CUBE_STYLES = {
+  rubik: { home: (face) => FACE_COLORS[face], shade: FACE_SHADE },
+  classic: {
+    home: (face) => WOOD_COLORS[face],
+    shade: { front: 1.0, back: 0.92, right: 0.96, left: 0.9, top: 1.04, bottom: 0.88 },
+    wood: true,
+  },
+  mono: { home: () => 0xbcbcbc, shade: FACE_SHADE },
+};
+let cubeStyle = "rubik";
 // Pixels the pointer must travel from a sticker before it counts as a twist
 // drag (less than this is a click). A bit higher so a short flick is ignored.
 const TWIST_THRESHOLD = 15;
@@ -102,8 +133,9 @@ const SHAPE_DEPTH = 0.14;
 const SHAPE_LIFT = 0.036; // gap between the sticker and the token's back
 const SHAPE_OUTLINE = 0.026; // black cartoon outline thickness
 
-const OFFER_COUNT = 3;
-const SHAPE_IDS = ["circle", "plus", "cross", "triangle"];
+let offerCount = 3; // offer cards per turn (Setup: 1 to the number of allowed shapes)
+const blockedShapes = new Set(); // shapes the Shape list has blocked
+const SHAPE_IDS = ["circle", "plus", "cross", "triangle", "square"];
 
 // Every shape in the game is described here. To add a new shape later, put
 // its info in SHAPES — the card row builds itself from the offered set.
@@ -133,8 +165,15 @@ const SHAPES = {
     id: "triangle",
     name: "Triangle",
     tags: ["Attacker", "Rotate"],
-    ability: "Attacks on all squares in a straight line but can\u2019t wrap around",
+    ability: "Attacks 2 squares straight forward, then rotates",
     hp: 1,
+  },
+  square: {
+    id: "square",
+    name: "Square",
+    tags: ["Neutral", "Tough"],
+    ability: "Can survive 4 hits",
+    hp: 5,
   },
 };
 
@@ -146,6 +185,37 @@ function isAttackerShape(shapeId) {
 /** Can the player turn this shape before placing it? (the Rotate tag) */
 function isRotatableShape(shapeId) {
   return (SHAPES[shapeId]?.tags || []).includes("Rotate");
+}
+
+/** Does this shape skip own-square paint and electric rows? (the Neutral tag) */
+function isNeutralShape(shapeId) {
+  return (SHAPES[shapeId]?.tags || []).includes("Neutral");
+}
+
+/** Fill color for a token or 2D icon: mid grey for Neutral, else the player color. */
+function tokenColorFor(shapeId, player) {
+  if (isNeutralShape(shapeId)) return NEUTRAL_COLOR.clone();
+  return PLAYER_COLORS[player === 0 || player === 1 ? player : 0].clone();
+}
+
+function tokenColorCssFor(shapeId, player) {
+  if (isNeutralShape(shapeId)) return NEUTRAL_COLOR_CSS;
+  return PLAYER_COLOR_CSS[player === 0 || player === 1 ? player : 0];
+}
+
+/** A square is taken once a shape sits on it, even a Neutral with no owner. */
+function isOccupied(sticker) {
+  return !!(sticker && sticker.userData.shape);
+}
+
+/**
+ * Neutral shapes belong to no player, so any attacker's range can hit them.
+ * Other shapes are only hit by the opponent.
+ */
+function isHittableBy(sticker, attackerPlayer) {
+  if (!isOccupied(sticker) || sticker.userData.hp <= 0) return false;
+  if (isNeutralShape(sticker.userData.shape)) return true;
+  return sticker.userData.owner === 1 - attackerPlayer;
 }
 
 // Tag names become small icons (with a tooltip of the tag name).
@@ -170,9 +240,9 @@ const TAG_ICONS = {
  * Tint a cream (or already-tinted) cell by this face's flat shade, so the
  * three visible faces of the cube don't all look the same value.
  */
-function shadeForFace(color, face) {
+function shadeForFace(color, face, style = cubeStyle) {
   const shaded = color.clone();
-  const shade = FACE_SHADE[face] ?? 1;
+  const shade = CUBE_STYLES[style].shade[face] ?? 1;
   shaded.r = Math.min(1, shaded.r * shade);
   shaded.g = Math.min(1, shaded.g * shade);
   shaded.b = Math.min(1, shaded.b * shade);
@@ -181,11 +251,16 @@ function shadeForFace(color, face) {
 
 /**
  * The sticker's own Rubik's color (it stays with the sticker through twists),
- * shaded by the face it is on now. Paint for shapes and ranges is drawn as a
- * separate inner tile on top (see updatePaintOverlay).
+ * shaded by the face it is on now. Marks for shapes and ranges swap the
+ * sticker's texture instead (see paintSticker).
  */
 function cellColorFor(sticker) {
-  return shadeForFace(sticker.userData.home.clone(), sticker.userData.face);
+  return shadeForFace(sticker.userData.home.clone(), sticker.userData.face, styleOfSticker(sticker));
+}
+
+/** The title/setup showcase cube is always Rubik; the game cube follows the chosen style. */
+function styleOfSticker(sticker) {
+  return sticker.userData.menu ? "rubik" : cubeStyle;
 }
 
 /** A darker, flat side-tint of a player color (no lighting). */
@@ -196,15 +271,104 @@ function sideColorFor(color) {
 }
 
 /** Build a tag icon with a tooltip of the tag name. */
+// The tag descriptions, word for word from the game plan ("Tags represent").
+const TAG_TEXT = {
+  Rare: "Rarer to appear for you to use",
+  Neutral: "Won\u2019t mark its square for you",
+  Tough: "Can tank more than 1 hit",
+  Attacker: "Attack the Opponent\u2019s shapes after the Opponent\u2019s turn finished",
+  Slow: "Ability activates on the second turn",
+  Rotate: "Can rotate the shape to change its direction facing before placing",
+  Supportive: "Support your other shapes",
+};
+
 function tagIconElement(tagName) {
   const wrap = document.createElement("span");
   wrap.className = "tag-icon";
-  wrap.title = tagName;
   wrap.setAttribute("role", "img");
   wrap.setAttribute("aria-label", tagName);
   wrap.innerHTML = TAG_ICONS[tagName] || "";
   return wrap;
 }
+
+/**
+ * A tag shown as just its icon in a small round chip (no name text). Hovering
+ * it shows the tag's name (see the tag tooltip below).
+ */
+function tagChipElement(tagName) {
+  const chip = document.createElement("span");
+  chip.className = "tag-chip";
+  chip.dataset.tag = tagName;
+  chip.appendChild(tagIconElement(tagName));
+  return chip;
+}
+
+function tagChipRow(shape) {
+  const row = document.createElement("span");
+  row.className = "tag-chip-row";
+  for (const tagName of shape.tags) row.appendChild(tagChipElement(tagName));
+  return row;
+}
+
+// The order the tags are explained in the info legend (Shape list window).
+const TAG_LEGEND_ORDER = ["Attacker", "Tough", "Neutral", "Rotate", "Rare", "Slow", "Supportive"];
+
+/** The legend: each tag's icon, its name, and what it means. */
+function buildTagLegend(container) {
+  container.replaceChildren();
+  for (const tagName of TAG_LEGEND_ORDER) {
+    if (!TAG_ICONS[tagName]) continue;
+    const row = document.createElement("div");
+    row.className = "taglegend-row";
+    row.dataset.tag = tagName;
+    const icon = document.createElement("span");
+    icon.className = "tag-chip";
+    icon.appendChild(tagIconElement(tagName));
+    const text = document.createElement("div");
+    text.className = "taglegend-text";
+    const name = document.createElement("b");
+    name.textContent = tagName;
+    const meaning = document.createElement("span");
+    meaning.className = "taglegend-desc";
+    meaning.textContent = TAG_TEXT[tagName] || "";
+    text.append(name, meaning);
+    row.append(icon, text);
+    container.appendChild(row);
+  }
+}
+
+// --- Tag tooltip: hovering a tag icon shows its name -------------------------
+// One small floating label, shared by every tag (cards, shape list). Icons in the
+// info legend are not hoverable tags (they already have the name beside them).
+const tagTip = document.createElement("div");
+tagTip.id = "tag-tip";
+tagTip.hidden = true;
+document.body.appendChild(tagTip);
+
+function hideTagTip() {
+  tagTip.hidden = true;
+}
+
+function showTagTip(el) {
+  tagTip.textContent = el.dataset.tag;
+  tagTip.hidden = false;
+  const r = el.getBoundingClientRect();
+  const w = tagTip.offsetWidth;
+  const h = tagTip.offsetHeight;
+  const left = Math.max(6, Math.min(window.innerWidth - w - 6, r.left + r.width / 2 - w / 2));
+  let top = r.top - h - 8;
+  if (top < 6) top = r.bottom + 8;
+  tagTip.style.left = left + "px";
+  tagTip.style.top = top + "px";
+}
+
+document.addEventListener("pointerover", (event) => {
+  const el = event.target.closest ? event.target.closest(".tag-chip[data-tag]") : null;
+  if (el) showTagTip(el);
+  else if (!tagTip.hidden) hideTagTip();
+});
+document.addEventListener("pointerdown", hideTagTip, true);
+window.addEventListener("blur", hideTagTip);
 
 // Cap the sharpness so the game stays affordable on older laptops (like a 2017 MacBook).
 const MAX_PIXEL_RATIO = 1.5;
@@ -249,6 +413,90 @@ function makeStickerTexture(size) {
   texture.needsUpdate = true;
   return texture;
 }
+
+/**
+ * A simple procedural wood grain for the Classic style: a white cell (so the
+ * face's wood color tints it) with soft broad bands, wavy fine grain lines and
+ * sometimes a knot, plus the same hairline black edge as the plain sticker.
+ * Drawn here in code, from a fixed seed, so every run looks the same.
+ */
+function makeWoodTexture(seed, vertical) {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  let state = seed * 7919 + 12345;
+  const rnd = () => {
+    state = (state * 9301 + 49297) % 233280;
+    return state / 233280;
+  };
+  ctx.fillStyle = "#141414";
+  ctx.fillRect(0, 0, size, size);
+  const edge = Math.max(2, size * 0.012);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(edge, edge, size - edge * 2, size - edge * 2);
+  ctx.clip();
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, size, size);
+  if (vertical) {
+    ctx.translate(size / 2, size / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.translate(-size / 2, -size / 2);
+  }
+  // Soft broad bands (the growth rings seen from far away).
+  for (let i = 0; i < 7; i++) {
+    const y = rnd() * size;
+    const h = 16 + rnd() * 38;
+    const g = ctx.createLinearGradient(0, y - h, 0, y + h);
+    const a = 0.1 + rnd() * 0.12;
+    g.addColorStop(0, "rgba(110,62,26,0)");
+    g.addColorStop(0.5, "rgba(110,62,26," + a.toFixed(3) + ")");
+    g.addColorStop(1, "rgba(110,62,26,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, y - h, size, h * 2);
+  }
+  // Fine, slightly wavy grain lines.
+  ctx.lineCap = "round";
+  for (let i = 0; i < 46; i++) {
+    const y0 = rnd() * size;
+    const amp = 2 + rnd() * 5;
+    const freq = 0.012 + rnd() * 0.02;
+    const phase = rnd() * Math.PI * 2;
+    ctx.beginPath();
+    for (let x = -8; x <= size + 8; x += 8) {
+      const y = y0 + Math.sin(x * freq * 6.2832 + phase) * amp;
+      if (x === -8) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = "rgba(92,52,20," + (0.1 + rnd() * 0.26).toFixed(3) + ")";
+    ctx.lineWidth = 0.8 + rnd() * 1.8;
+    ctx.stroke();
+  }
+  // A knot on about half of the squares.
+  if (rnd() < 0.55) {
+    const kx = size * (0.25 + rnd() * 0.5);
+    const ky = size * (0.25 + rnd() * 0.5);
+    for (let r = 0; r < 4; r++) {
+      ctx.beginPath();
+      ctx.ellipse(kx, ky, 7 + r * 7, 4 + r * 4, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(80,42,14," + (0.34 - r * 0.06).toFixed(3) + ")";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+// Four grain variants (two across, two up and down), shared by every Classic sticker.
+const woodTextures = [0, 1, 2, 3].map((i) => makeWoodTexture(i + 1, i % 2 === 1));
 
 /** Soft round dot, used so stars look like points of light instead of squares. */
 function makeSoftDotTexture(size) {
@@ -298,9 +546,11 @@ function makeSpaceHaloTexture(size) {
 
 /**
  * Jagged cartoon cracks across a token, used when a Tough shape has
- * taken a hit. Drawn in black so they read on any player color.
+ * taken hits. `stage` 1..4 adds more (and thicker) cracks so a 5 HP
+ * Square can show four damaged looks. Drawn in black so they read on
+ * any player color.
  */
-function makeCrackTexture(lineCss = "#141414") {
+function makeCrackTexture(lineCss = "#141414", stage = 3) {
   const size = 256;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
@@ -309,26 +559,32 @@ function makeCrackTexture(lineCss = "#141414") {
   ctx.strokeStyle = lineCss;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  const cracks = [
+  const all = [
     [40, 70, 90, 95, 130, 80, 170, 120, 210, 100],
     [60, 200, 100, 160, 140, 175, 190, 140],
     [120, 40, 135, 90, 125, 150, 155, 210],
     [30, 130, 80, 140, 70, 180],
+    [200, 40, 185, 90, 220, 140, 200, 200],
   ];
+  const count = Math.max(1, Math.min(all.length, stage === 1 ? 2 : stage === 2 ? 3 : stage === 3 ? 4 : 5));
+  const width = stage === 1 ? 6 : stage === 2 ? 7.5 : stage === 3 ? 9 : 11;
+  const cracks = all.slice(0, count);
   for (const pts of cracks) {
     ctx.beginPath();
     ctx.moveTo(pts[0], pts[1]);
     for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
-    ctx.lineWidth = 9;
+    ctx.lineWidth = width;
     ctx.stroke();
-    // A thinner fork off the main crack.
-    const mid = Math.floor(pts.length / 4) * 2;
-    ctx.beginPath();
-    ctx.moveTo(pts[mid], pts[mid + 1]);
-    ctx.lineTo(pts[mid] + 28, pts[mid + 1] - 22);
-    ctx.lineTo(pts[mid] + 48, pts[mid + 1] - 10);
-    ctx.lineWidth = 6;
-    ctx.stroke();
+    // A thinner fork off the main crack (from stage 2 up).
+    if (stage >= 2) {
+      const mid = Math.floor(pts.length / 4) * 2;
+      ctx.beginPath();
+      ctx.moveTo(pts[mid], pts[mid + 1]);
+      ctx.lineTo(pts[mid] + 28, pts[mid + 1] - 22);
+      ctx.lineTo(pts[mid] + 48, pts[mid + 1] - 10);
+      ctx.lineWidth = width * 0.66;
+      ctx.stroke();
+    }
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -432,10 +688,11 @@ const SPACE_PLAYER = [
   { bg: new THREE.Color(0x051d23), halo: new THREE.Color(0x1fb3d9), opacity: 0.42 },
 ];
 const spaceNow = {
-  bg: SPACE_PLAYER[0].bg.clone(),
-  halo: SPACE_PLAYER[0].halo.clone(),
-  opacity: SPACE_PLAYER[0].opacity,
+  bg: SPACE_NEUTRAL.bg.clone(),
+  halo: SPACE_NEUTRAL.halo.clone(),
+  opacity: SPACE_NEUTRAL.opacity,
 };
+let spaceFade = null; // { start, duration, from, to } — backdrop fade between screens
 
 const camera = new THREE.PerspectiveCamera(
   50,
@@ -506,6 +763,45 @@ function lerpSpace(from, to, progress) {
     from.halo.clone().lerp(to.halo, progress),
     from.opacity + (to.opacity - from.opacity) * progress,
   );
+}
+
+/** Title is plain black; setup and the game use the current player's tint. */
+function spaceTintForScreen(name) {
+  if (name === "title") return SPACE_NEUTRAL;
+  if (name === "setup") return SPACE_PLAYER[0];
+  return SPACE_PLAYER[currentPlayer] || SPACE_PLAYER[0];
+}
+
+/** Fade the backdrop (and halo) to `target`. Instant in tests or when ms is 0. */
+function fadeSpaceTo(target, ms = 320) {
+  const to = { bg: target.bg.clone(), halo: target.halo.clone(), opacity: target.opacity };
+  if (typeof testMode !== "undefined" && testMode) ms = 0;
+  const already =
+    spaceNow.bg.equals(to.bg) && spaceNow.halo.equals(to.halo) && Math.abs(spaceNow.opacity - to.opacity) < 0.001;
+  if (already) {
+    spaceFade = null;
+    applySpaceColors(to.bg, to.halo, to.opacity);
+    return;
+  }
+  if (!(ms > 0)) {
+    spaceFade = null;
+    applySpaceColors(to.bg, to.halo, to.opacity);
+    return;
+  }
+  spaceFade = {
+    start: performance.now(),
+    duration: ms,
+    from: { bg: spaceNow.bg.clone(), halo: spaceNow.halo.clone(), opacity: spaceNow.opacity },
+    to,
+  };
+}
+
+function updateSpaceFade(now) {
+  if (!spaceFade) return;
+  const u = Math.min(1, (now - spaceFade.start) / spaceFade.duration);
+  const e = u * u * (3 - 2 * u);
+  lerpSpace(spaceFade.from, spaceFade.to, e);
+  if (u >= 1) spaceFade = null;
 }
 
 function snapshotSpace() {
@@ -659,6 +955,24 @@ const IDLE_SPIN_EASE_IN_S = 1.6; // eases in gently
 const IDLE_SPIN_EASE_OUT_S = 0.2; // stops quickly on input
 let lastInputAt = performance.now();
 let idleSpinAmount = 0; // 0 = still, 1 = full speed
+// Settings: Idle spin on/off (saved). Off = the camera never auto-spins.
+const IDLE_SPIN_KEY = "tictactoe2-idle-spin";
+let idleSpinEnabled = true;
+try {
+  idleSpinEnabled = localStorage.getItem(IDLE_SPIN_KEY) !== "off";
+} catch (error) {
+  // Storage can be blocked; the default (on) is fine.
+}
+const PARTICLES_KEY = "tictactoe2-particles";
+let particlesEnabled = true;
+try {
+  particlesEnabled = localStorage.getItem(PARTICLES_KEY) !== "off";
+} catch (error) {
+  // Storage can be blocked; the default (on) is fine.
+}
+// Which screen is showing: "title", "setup" or "game". The menu cube has its
+// own spin (see updateMenuCubeSpin); the Idle spin setting only affects the game.
+let screen = "game";
 
 function markInput() {
   lastInputAt = performance.now();
@@ -671,7 +985,12 @@ function markInput() {
  */
 function updateIdleSpin(dt, busy, acting) {
   if (acting) markInput();
-  const idle = !busy && performance.now() - lastInputAt >= IDLE_SPIN_DELAY_MS;
+  // Only the game cube uses this idle spin. The menu cube spins on its own.
+  const idle =
+    idleSpinEnabled &&
+    !busy &&
+    screen === "game" &&
+    performance.now() - lastInputAt >= IDLE_SPIN_DELAY_MS;
   if (idle) idleSpinAmount = Math.min(1, idleSpinAmount + dt / IDLE_SPIN_EASE_IN_S);
   else idleSpinAmount = Math.max(0, idleSpinAmount - dt / IDLE_SPIN_EASE_OUT_S);
   if (idleSpinAmount <= 0) return;
@@ -769,6 +1088,14 @@ window.addEventListener(
 const cubeGroup = new THREE.Group();
 scene.add(cubeGroup);
 
+// A separate 3x3x3 showcase cube for the title and setup screens. The game
+// cube is built fresh on Start at the origin; this one is only a backdrop.
+const menuCubeGroup = new THREE.Group();
+menuCubeGroup.name = "menuCube";
+scene.add(menuCubeGroup);
+const menuStickers = [];
+const menuCubies = [];
+
 // Electric bolts live in world space and are rebuilt after board changes.
 const electricGroup = new THREE.Group();
 scene.add(electricGroup);
@@ -779,7 +1106,10 @@ const stickers = [];
 const cubieMeshes = [];
 
 const stickerTexture = makeStickerTexture(256);
-const crackTextures = [makeCrackTexture("#141414"), makeCrackTexture("#141414")]; // per player
+// Four crack stages (1..4). Stage 3 matches the old single Circle-damage look.
+const CRACK_STAGE_COUNT = 4;
+const crackStageTextures = [1, 2, 3, 4].map((stage) => makeCrackTexture("#141414", stage));
+const crackTextures = [crackStageTextures[2], crackStageTextures[2]]; // default = stage 3, per player slot
 const chipTextures = [makeChipTexture("#141414"), makeChipTexture("#141414")];
 const blobTextures = [0, 1, 2, 3].map(makeBlobTexture);
 
@@ -797,10 +1127,9 @@ const stickerMaterial = new THREE.MeshBasicMaterial({
 });
 
 // --- Paint tiles -------------------------------------------------------------
-// A shape paints its own square and every square it attacks as an inner tile on
-// top of the sticker's Rubik's color: black for player 1, white for player 2,
-// gray where both overlap. Own squares are solid; range squares are see-through
-// with a clear rim, so both read on every sticker color.
+// A shape marks its own square and every square it attacks: the whole sticker
+// takes the mark color (red for player 1, blue for player 2, purple where both
+// overlap). Own squares are the full color; range squares a slightly softer one.
 /**
  * A mark: the sticker's whole face painted in one color (same size and sharp
  * corners as the sticker). Like the sticker texture it keeps a hairline of
@@ -834,74 +1163,240 @@ function makePaintTexture({ fill, fillAlpha = 1 }) {
 const RANGE_SOFTEN = 0.22;
 const softCss = (css) => mixCss(css, "#707070", RANGE_SOFTEN);
 const RANGE_CSS = [softCss(PLAYER_COLOR_CSS[0]), softCss(PLAYER_COLOR_CSS[1])];
-const MIX_RANGE_CSS = softCss(MIX_CSS);
-const paintTextures = {
-  own0: makePaintTexture({ fill: PLAYER_COLOR_CSS[0], fillAlpha: 1 }),
-  own1: makePaintTexture({ fill: PLAYER_COLOR_CSS[1], fillAlpha: 1 }),
-  rng0: makePaintTexture({ fill: RANGE_CSS[0], fillAlpha: 1 }),
-  rng1: makePaintTexture({ fill: RANGE_CSS[1], fillAlpha: 1 }),
-  mixOwn: makePaintTexture({ fill: MIX_CSS, fillAlpha: 1 }),
-  mixRange: makePaintTexture({ fill: MIX_RANGE_CSS, fillAlpha: 1 }),
+let MIX_RANGE_CSS = softCss(MIX_CSS);
+const PAINT_CSS = {
+  own0: PLAYER_COLOR_CSS[0],
+  own1: PLAYER_COLOR_CSS[1],
+  rng0: RANGE_CSS[0],
+  rng1: RANGE_CSS[1],
+  mixOwn: MIX_CSS,
+  mixRange: MIX_RANGE_CSS,
 };
-const PAINT_LIFT = 0.012;
-const paintOverlays = new Map(); // sticker -> overlay mesh
-
-/** Show the right inner tile on a sticker (or none) from its owner and range flags. */
-function updatePaintOverlay(sticker) {
-  const owner = sticker.userData.owner;
-  const owned = owner === 0 || owner === 1;
-  const range = sticker.userData.rangeFlags;
-  const painted = [owner === 0 || !!(range && range[0]), owner === 1 || !!(range && range[1])];
-  let key = null;
-  if (painted[0] && painted[1]) key = owned ? "mixOwn" : "mixRange";
-  else if (painted[0] || painted[1]) key = (owned ? "own" : "rng") + (painted[0] ? 0 : 1);
-  let overlay = paintOverlays.get(sticker);
-  if (!key) {
-    if (overlay) overlay.visible = false;
-    return;
+// A mark is the STICKER ITSELF recolored (its texture is swapped for a flat
+// color one with the same black hairline), not a plane laid on top, so there is
+// nothing underneath that could peek out at a grazing angle. One texture per
+// color, shared by every sticker.
+const stickerTextureCache = new Map();
+function textureForCss(css) {
+  let texture = stickerTextureCache.get(css);
+  if (!texture) {
+    texture = makePaintTexture({ fill: css });
+    stickerTextureCache.set(css, texture);
   }
-  if (!overlay) {
-    overlay = new THREE.Mesh(
-      stickerGeometry,
-      new THREE.MeshBasicMaterial({
-        transparent: true,
-        depthWrite: false,
-        toneMapped: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      }),
-    );
-    overlay.position.z = PAINT_LIFT;
-    overlay.raycast = () => {}; // clicks and hover go to the sticker underneath
-    overlay.name = "paintTile";
-    sticker.add(overlay);
-    paintOverlays.set(sticker, overlay);
-  }
-  overlay.material.map = paintTextures[key];
-  overlay.material.needsUpdate = true;
-  overlay.userData.paintKey = key;
-  overlay.visible = true;
+  return texture;
 }
 
-for (let i = -1; i <= 1; i++) {
-  for (let j = -1; j <= 1; j++) {
-    for (let k = -1; k <= 1; k++) {
-      const cubie = new THREE.Mesh(cubieGeometry, cubieMaterial);
-      cubie.position.set(i * SPACING, j * SPACING, k * SPACING);
-      cubeGroup.add(cubie);
-      cubieMeshes.push(cubie);
+// --- Player colors ----------------------------------------------------------
+// Everything that depends on the two player colors is derived from the two
+// chosen colors here, so any pair of colors works: the marks (own, range 22%
+// toward gray, overlap = the average), the preview tints, the backdrop and halo
+// tints, the electric lines and the offer cards.
+const DEFAULT_PLAYER_HEX = ["#e8264a", "#1fb3d9"];
+const DEFAULT_BACKDROP = { "#e8264a": "#20050a", "#1fb3d9": "#051d23" }; // the original hand-picked tints
+const BACKDROP_DARKNESS = 0.14; // other colors: the color, very dark
 
-      // Only the outer faces get stickers. Inner sides stay bare cube body.
-      if (j === 1) addSticker(cubie, "top", i, j, k);
-      if (j === -1) addSticker(cubie, "bottom", i, j, k);
-      if (k === 1) addSticker(cubie, "front", i, j, k);
-      if (k === -1) addSticker(cubie, "back", i, j, k);
-      if (i === 1) addSticker(cubie, "right", i, j, k);
-      if (i === -1) addSticker(cubie, "left", i, j, k);
+function backdropCss(hex) {
+  if (DEFAULT_BACKDROP[hex]) return DEFAULT_BACKDROP[hex];
+  return mixCss("#000000", hex, BACKDROP_DARKNESS);
+}
+
+function applyPalette(hex0, hex1) {
+  const hexes = [hex0, hex1];
+  for (let p = 0; p < 2; p++) {
+    PLAYER_COLORS[p].set(hexes[p]);
+    PLAYER_COLOR_CSS[p] = hexes[p];
+    RANGE_CSS[p] = softCss(hexes[p]);
+    PAINT_CSS["own" + p] = hexes[p];
+    PAINT_CSS["rng" + p] = RANGE_CSS[p];
+    SPACE_PLAYER[p].bg.set(backdropCss(hexes[p]));
+    SPACE_PLAYER[p].halo.set(hexes[p]);
+    PREVIEW_TINT_CSS[0][p] = mixCss(hexes[p], "#ffffff", 0.3);
+    PREVIEW_TINT_CSS[1][p] = mixCss(hexes[p], "#ffffff", 0.45);
+    _boltCoreMats[p].color.copy(PLAYER_COLORS[p]).lerp(new THREE.Color(0xffffff), 0.6);
+    _boltGlowMats[p].color.copy(PLAYER_COLORS[p]);
+  }
+  document.documentElement.style.setProperty("--p1-color", hexes[0]);
+  document.documentElement.style.setProperty("--p2-color", hexes[1]);
+  MIX_CSS = mixCss(hexes[0], hexes[1], 0.5);
+  MIX_RANGE_CSS = softCss(MIX_CSS);
+  PAINT_CSS.mixOwn = MIX_CSS;
+  PAINT_CSS.mixRange = MIX_RANGE_CSS;
+  // Ghost tokens were built in the old colors.
+  for (const token of ghostTokens.values()) if (token.parent) token.parent.remove(token);
+  ghostTokens.clear();
+  ghostToken = null;
+  updateTurnUi();
+}
+
+/** Recolor every sticker for the current style (Rubik / Classic / Monochrome). */
+function restyleStickers(list = stickers) {
+  for (const sticker of list) {
+    const style = CUBE_STYLES[styleOfSticker(sticker)];
+    sticker.userData.home.set(style.home(sticker.userData.homeFace));
+    paintSticker(sticker);
+  }
+}
+/** Which mark a sticker shows: own / range / mixed (see PAINT_CSS), or null. */
+function markKeyOf(sticker) {
+  const owner = sticker.userData.owner;
+  const owned = owner === 0 || owner === 1;
+  // Neutral shapes belong to no player and never show own-square paint.
+  // Range paint from attackers can still land on their square (as range, not own).
+  const marksOwn = owned && !isNeutralShape(sticker.userData.shape);
+  const range = sticker.userData.rangeFlags;
+  const painted = [marksOwn && owner === 0 || !!(range && range[0]), marksOwn && owner === 1 || !!(range && range[1])];
+  if (painted[0] && painted[1]) return marksOwn ? "mixOwn" : "mixRange";
+  if (painted[0] || painted[1]) return (marksOwn ? "own" : "rng") + (painted[0] ? 0 : 1);
+  return null;
+}
+
+// How many cubies per edge. Step 1 only plays 3; the setting is already plumbed
+// through as a variable so variable sizes can come next.
+let cubeSize = 3;
+
+/**
+ * Remove every cubie and sticker from a cube group. Cloned sticker materials
+ * are disposed; shared textures and the body material are kept.
+ */
+function clearCubeGroup(group, cubies, stickerList) {
+  for (const sticker of stickerList) {
+    if (sticker.userData.token && sticker.userData.token.parent) {
+      sticker.userData.token.parent.remove(sticker.userData.token);
+    }
+    if (sticker.material && sticker.material !== stickerMaterial) {
+      sticker.material.dispose();
+    }
+  }
+  for (const cubie of cubies) group.remove(cubie);
+  cubies.length = 0;
+  stickerList.length = 0;
+}
+
+/** Fill a group with a solved, empty n x n x n cube (n is 3 for now). */
+function fillCubeGroup(group, cubies, stickerList, size) {
+  const n = size || 3;
+  const half = (n - 1) / 2;
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      for (let k = 0; k < n; k++) {
+        const ii = i - half;
+        const jj = j - half;
+        const kk = k - half;
+        const cubie = new THREE.Mesh(cubieGeometry, cubieMaterial);
+        cubie.position.set(ii * SPACING, jj * SPACING, kk * SPACING);
+        group.add(cubie);
+        cubies.push(cubie);
+
+        // Only the outer faces get stickers. Inner sides stay bare cube body.
+        if (jj === half) addSticker(cubie, "top", ii, jj, kk, stickerList);
+        if (jj === -half) addSticker(cubie, "bottom", ii, jj, kk, stickerList);
+        if (kk === half) addSticker(cubie, "front", ii, jj, kk, stickerList);
+        if (kk === -half) addSticker(cubie, "back", ii, jj, kk, stickerList);
+        if (ii === half) addSticker(cubie, "right", ii, jj, kk, stickerList);
+        if (ii === -half) addSticker(cubie, "left", ii, jj, kk, stickerList);
+      }
     }
   }
 }
+
+/**
+ * Hook for a later pass (t311u): dress the showcase cube with shapes or a
+ * twist. Left empty on purpose so that work has one obvious place to go.
+ */
+function decorateMenuCube(_group, _stickers, _cubies) {
+  // Intentionally empty for now.
+}
+
+/**
+ * Build the title/setup showcase cube. Always 3x3x3, at the world origin.
+ * Always Rubik (the chosen cube color only applies to the game cube).
+ */
+function buildMenuCube() {
+  clearCubeGroup(menuCubeGroup, menuCubies, menuStickers);
+  menuCubeGroup.position.set(0, 0, 0);
+  menuCubeGroup.rotation.set(0, 0, 0);
+  menuCubeGroup.quaternion.identity();
+  menuCubeGroup.scale.set(1, 1, 1);
+  fillCubeGroup(menuCubeGroup, menuCubies, menuStickers, 3);
+  // A slight, fixed lean (a roll about the view axis). The cube also spins
+  // slowly around the vertical axis; applyMenuCubePose keeps both together.
+  applyMenuCubePose();
+  // Don't restyle here: paintSticker needs previewState, which is created later.
+  // applySetupVisuals() restyles the menu stickers once the page is ready.
+  decorateMenuCube(menuCubeGroup, menuStickers, menuCubies);
+  menuCubeGroup.visible = true;
+}
+
+const MENU_TILT = -0.17; // radians, about the view axis
+const MENU_SPIN_AXIS = new THREE.Vector3(0, 1, 0);
+const MENU_SPIN_DEG_PER_SEC = 7; // same calm pace as the game's idle spin
+const _menuTiltAxis = START_EYE.clone().normalize();
+const _menuTiltQ = new THREE.Quaternion();
+const _menuSpinQ = new THREE.Quaternion();
+let menuSpinAngle = 0;
+
+/** Keep the slight tilt and apply the current spin around the vertical axis. */
+function applyMenuCubePose() {
+  _menuTiltQ.setFromAxisAngle(_menuTiltAxis, MENU_TILT);
+  _menuSpinQ.setFromAxisAngle(MENU_SPIN_AXIS, menuSpinAngle);
+  menuCubeGroup.quaternion.copy(_menuTiltQ).multiply(_menuSpinQ);
+}
+
+/**
+ * The title/setup cube always turns, at a steady speed. The Idle spin setting,
+ * mouse input, screen changes and the 5-second idle delay do not affect it.
+ */
+function updateMenuCubeSpin(dt) {
+  menuSpinAngle += (MENU_SPIN_DEG_PER_SEC * Math.PI / 180) * dt;
+  applyMenuCubePose();
+}
+
+/** Hide the game cube and drop its meshes so a later Start can build a fresh one. */
+function disposeGameCube() {
+  if (activeTwist) {
+    const pivot = activeTwist.pivot;
+    for (const cubie of activeTwist.cubies || []) {
+      cubeGroup.attach(cubie);
+    }
+    if (pivot && pivot.parent) pivot.parent.remove(pivot);
+    activeTwist = null;
+    twistingStickers = new Set();
+  }
+  clearCubeGroup(cubeGroup, cubieMeshes, stickers);
+  cubeGroup.position.set(0, 0, 0);
+  cubeGroup.rotation.set(0, 0, 0);
+  cubeGroup.quaternion.identity();
+  cubeGroup.scale.set(1, 1, 1);
+  cubeGroup.visible = false;
+}
+
+/**
+ * Build a fresh game cube, solved and empty, at the world origin. The menu
+ * cube is hidden first. cubeSize is plumbed through for a later variable size.
+ */
+function buildCube() {
+  menuCubeGroup.visible = false;
+  if (activeTwist) {
+    const pivot = activeTwist.pivot;
+    for (const cubie of activeTwist.cubies || []) {
+      cubeGroup.attach(cubie);
+    }
+    if (pivot && pivot.parent) pivot.parent.remove(pivot);
+    activeTwist = null;
+    twistingStickers = new Set();
+  }
+  clearCubeGroup(cubeGroup, cubieMeshes, stickers);
+  cubeGroup.position.set(0, 0, 0);
+  cubeGroup.rotation.set(0, 0, 0);
+  cubeGroup.quaternion.identity();
+  cubeGroup.scale.set(1, 1, 1);
+  fillCubeGroup(cubeGroup, cubieMeshes, stickers, cubeSize);
+  cubeGroup.visible = true;
+}
+
+// The menu cube is the one you see first. The game cube is created on Start.
+buildMenuCube();
+cubeGroup.visible = false;
 
 /**
  * Add a light-gray sticker on one outer face of a cubie.
@@ -911,7 +1406,7 @@ for (let i = -1; i <= 1; i++) {
  * row and col are 0, 1, 2 as you look at that face from outside the cube:
  *   row 0 is the top of the face, col 0 is the left of the face.
  */
-function addSticker(cubie, face, i, j, k) {
+function addSticker(cubie, face, i, j, k, list = stickers) {
   // Clone the material so later we can recolor this one sticker without
   // changing all the others. They still share the same outline texture.
   const sticker = new THREE.Mesh(stickerGeometry, stickerMaterial.clone());
@@ -924,9 +1419,11 @@ function addSticker(cubie, face, i, j, k) {
     shape: null,
     hp: 0,
     token: null,
-    home: new THREE.Color(FACE_COLORS[face]), // this sticker's Rubik's color
+    homeFace: face,
+    menu: list === menuStickers, // showcase cube stickers are always Rubik
+    home: new THREE.Color(CUBE_STYLES[list === menuStickers ? "rubik" : cubeStyle].home(face)), // this sticker's own base color
   };
-  stickers.push(sticker);
+  list.push(sticker);
 
   // Place the plane on the outward face, then rotate it so it looks outward
   // (PlaneGeometry faces +Z by default).
@@ -958,7 +1455,7 @@ function addSticker(cubie, face, i, j, k) {
   sticker.position.z -= (normalAxis === "z" ? 0 : axes.z) * STICKER_NUDGE;
 
   cubie.add(sticker);
-  sticker.material.color.copy(shadeForFace(sticker.userData.home, face));
+  sticker.material.color.copy(shadeForFace(sticker.userData.home, face, styleOfSticker(sticker)));
 }
 
 /** Convert a cubie's (i, j, k) into a 0–2 row and col on one face. */
@@ -985,41 +1482,225 @@ function faceRowCol(face, i, j, k) {
 }
 
 // --- Resize -----------------------------------------------------------------
-/**
- * Shift the 3D view up just enough that the cube sits fully above the card
- * hand, with a small gap. fullWidth/fullHeight match the canvas, so the
- * field of view does not zoom in — only the center of the view moves.
- */
-function applyViewOffset() {
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-  // Measure the cube with a normal (unshifted) frustum first.
-  camera.clearViewOffset();
-  camera.updateProjectionMatrix();
+// How far the 3D view is shifted, in CSS pixels. Positive X moves the cube
+// left; positive Y moves it up. The offset is computed so the look target
+// (the cube's origin) sits at the center of the current play area, and it is
+// applied only on resize or a screen change — never every frame. Recenter-
+// ing from the cube's AABB each frame made look-around swim, because that
+// box's projected center drifts as the camera orbits.
+let viewOffsetX = 0;
+let viewOffsetY = 0;
+const CUBE_INTRO_MS = 280;
+let cubeIntro = null; // { start, duration }
+const _viewCorner = new THREE.Vector3();
+const _viewBox = new THREE.Box3();
+const _originProj = new THREE.Vector3();
 
-  const canvasRect = renderer.domElement.getBoundingClientRect();
-  const handTop = handEl.getBoundingClientRect().top;
-  const box = new THREE.Box3().setFromObject(cubeGroup);
-  const corner = new THREE.Vector3();
-  let cubeTop = Infinity;
-  let cubeBottom = -Infinity;
-  for (const x of [box.min.x, box.max.x]) {
-    for (const y of [box.min.y, box.max.y]) {
-      for (const z of [box.min.z, box.max.z]) {
-        corner.set(x, y, z).project(camera);
-        const screenY = (-corner.y * 0.5 + 0.5) * canvasRect.height + canvasRect.top;
-        if (screenY < cubeTop) cubeTop = screenY;
-        if (screenY > cubeBottom) cubeBottom = screenY;
+/** The cube group currently on screen (menu backdrop or the game cube). */
+function visibleCubeGroup() {
+  if (cubeGroup.visible && cubieMeshes.length) return cubeGroup;
+  if (menuCubeGroup.visible && menuCubies.length) return menuCubeGroup;
+  return cubeGroup;
+}
+
+/** The visible cube's axis-aligned box in CSS pixels (top-left origin). */
+function cubeScreenRect() {
+  const group = visibleCubeGroup();
+  camera.updateMatrixWorld();
+  group.updateWorldMatrix(true, true);
+  _viewBox.setFromObject(group);
+  const canvas = renderer.domElement.getBoundingClientRect();
+  let top = Infinity, bot = -Infinity, left = Infinity, right = -Infinity;
+  for (const x of [_viewBox.min.x, _viewBox.max.x]) {
+    for (const y of [_viewBox.min.y, _viewBox.max.y]) {
+      for (const z of [_viewBox.min.z, _viewBox.max.z]) {
+        _viewCorner.set(x, y, z).project(camera);
+        if (Math.abs(_viewCorner.z) > 1) continue;
+        const sx = (_viewCorner.x * 0.5 + 0.5) * canvas.width + canvas.left;
+        const sy = (-_viewCorner.y * 0.5 + 0.5) * canvas.height + canvas.top;
+        if (sy < top) top = sy;
+        if (sy > bot) bot = sy;
+        if (sx < left) left = sx;
+        if (sx > right) right = sx;
       }
     }
   }
+  return { top, bot, left, right, cx: (left + right) / 2, cy: (top + bot) / 2, width: right - left, height: bot - top };
+}
 
-  const gap = 20;
-  const shift = Math.max(0, Math.ceil(cubeBottom - (handTop - gap)));
-  // Leave a little margin at the top so the cube stays on screen.
-  const maxShift = Math.max(0, Math.floor(cubeTop - 16));
-  camera.setViewOffset(width, height, 0, Math.min(shift, maxShift), width, height);
+/** The top of the offer-row slot, with a fallback if the hand is not laid out yet. */
+function handSlotTop() {
+  const height = window.innerHeight;
+  const hand = handEl.getBoundingClientRect();
+  const reserved = 16 + Math.max(176, hand.height || 0);
+  // If the hand isn't laid out yet (top is 0 or tiny), fall back to its reserved
+  // slot so we never pin the cube to the very top of the window.
+  return hand.top > 40 && hand.height > 0 ? hand.top : height - reserved;
+}
+
+/**
+ * The on-screen rectangle the cube should sit in:
+ *  - game and title: the space above the offer-row slot (step-30 placement)
+ *  - setup: the region to the left of the setup panel
+ */
+const HAND_RESERVED = 176; // the offer row's reserved height (matches .hand min-height)
+const OFFER_ICON_TOP = 58; // card icons start this far below the top of the row (meta 52 + gap 6)
+
+/**
+ * The top edge of the offer row = the top of the card icons. Taken from the
+ * untransformed layout of the hand (cards slide with transforms), so it holds
+ * while the cards animate.
+ */
+function offerRowTop() {
+  const height = window.innerHeight;
+  const hand = handEl.getBoundingClientRect();
+  const bottom = hand.height > 0 && hand.top > 40 ? hand.bottom : height - 16;
+  return bottom - HAND_RESERVED + OFFER_ICON_TOP;
+}
+
+function playAreaRect() {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  if (screen === "game") {
+    // In game the cube is centered between the window's top border and the
+    // top edge of the offer row.
+    return { left: 0, right: width, top: 0, bottom: Math.max(80, offerRowTop()) };
+  }
+  const topMin = 16;
+  if (screen === "setup") {
+    const setupEl = document.getElementById("setup-screen");
+    const card = setupEl && setupEl.querySelector(".setup-card");
+    const rect = card && !setupEl.hidden ? card.getBoundingClientRect() : null;
+    const right = rect && rect.left > 180 ? rect.left - 20 : width - 16;
+    return { left: 16, right, top: topMin, bottom: height - 16 };
+  }
+  const handTop = handSlotTop();
+  return { left: 0, right: width, top: topMin, bottom: Math.max(topMin + 80, handTop - 20) };
+}
+
+/** Camera distance so the visible cube fits in `area` with a small margin. */
+function fitDistanceForArea(area) {
+  // Measuring needs the plain (un-offset) camera, but the offset that was
+  // already placed must be put back afterwards. Leaving it cleared is what
+  // pushed the cube low whenever applyViewOffset had to skip (cube intro).
+  const hadOffset = !!(camera.view && camera.view.enabled);
+  camera.clearViewOffset();
   camera.updateProjectionMatrix();
+  const cube = cubeScreenRect();
+  if (hadOffset) setViewOffsetPx(viewOffsetX, viewOffsetY);
+  if (!(cube.width > 0) || !(cube.height > 0)) return lookDistance;
+  const availW = Math.max(40, area.right - area.left - 24);
+  const availH = Math.max(40, area.bottom - area.top - 24);
+  const scale = Math.min(availW / cube.width, availH / cube.height);
+  if (!(scale > 0) || scale >= 1) return lookDistance;
+  return clampNumber(lookDistance / scale, LOOK_MIN_DISTANCE, LOOK_MAX_DISTANCE);
+}
+
+/**
+ * The view-offset (CSS pixels) that puts the look target (the cube origin)
+ * at the center of `area`. Stable under camera orbit, unlike an AABB center.
+ */
+function offsetToCenterOrigin(area) {
+  camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+  const canvas = renderer.domElement.getBoundingClientRect();
+  _originProj.copy(lookTarget).project(camera);
+  const ox = (_originProj.x * 0.5 + 0.5) * canvas.width + canvas.left;
+  const oy = (-_originProj.y * 0.5 + 0.5) * canvas.height + canvas.top;
+  return {
+    x: ox - (area.left + area.right) / 2,
+    y: oy - (area.top + area.bottom) / 2,
+  };
+}
+
+function setViewOffsetPx(x, y) {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  viewOffsetX = x;
+  viewOffsetY = y;
+  camera.setViewOffset(width, height, x, y, width, height);
+  camera.updateProjectionMatrix();
+}
+
+function defaultLook() {
+  return {
+    az: Math.atan2(START_EYE.x, START_EYE.z),
+    el: Math.asin(START_EYE.y / START_EYE.length()),
+    dist: START_EYE.length(),
+  };
+}
+
+/**
+ * Place the cube for the current screen. Called only on resize or a screen
+ * change — never every frame — so look-around does not wobble.
+ *
+ *  - game: the world origin (the cube center) sits in the middle of the
+ *    play area, between the window top and the offer row, so a straight-on
+ *    face looks centered.
+ *  - title: the older packing (cube bottom just above the offer-row slot).
+ *  - setup: origin-centered in the area to the left of the panel.
+ */
+function applyViewOffset() {
+  // (No early return during the cube intro: the offset is origin-based, and the
+  // intro only scales the cube around the origin, so placing now is correct.)
+  camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+  if (screen === "setup" || screen === "game") {
+    const off = offsetToCenterOrigin(playAreaRect());
+    // Title and setup keep their own X shift; the game stays horizontally centered
+    // (offset X is whatever puts the origin in the play-area middle, usually ~0).
+    setViewOffsetPx(off.x, off.y);
+    return;
+  }
+  // Title: keep the step-30 packing so the menu layout does not change.
+  const cube = cubeScreenRect();
+  const handTop = handSlotTop();
+  const gap = 20;
+  const shift = Math.max(0, Math.ceil(cube.bot - (handTop - gap)));
+  // Leave a little margin at the top so the cube stays on screen.
+  const maxShift = Math.max(0, Math.floor(cube.top - 16));
+  setViewOffsetPx(0, Math.min(shift, maxShift));
+}
+
+/** Zoom out only if the cube does not fit in the play area, then place it. */
+function layoutCubeView() {
+  const area = playAreaRect();
+  const fitted = fitDistanceForArea(area);
+  if (fitted > lookDistance) {
+    lookDistance = fitted;
+    applyCameraPose();
+  }
+  applyViewOffset();
+  // After origin-centering, the silhouette can sit a little off the origin.
+  // If it would clip the top or overlap the cards, zoom out a bit and place again.
+  if (screen === "game") {
+    const cube = cubeScreenRect();
+    const handTop = offerRowTop();
+    const overflowTop = Math.max(0, 12 - cube.top);
+    const overflowBot = Math.max(0, cube.bot - (handTop - 8));
+    if (overflowTop > 0 || overflowBot > 0) {
+      const extra = (cube.height + overflowTop + overflowBot + 16) / Math.max(1, cube.height);
+      lookDistance = clampNumber(lookDistance * extra, LOOK_MIN_DISTANCE, LOOK_MAX_DISTANCE);
+      applyCameraPose();
+      applyViewOffset();
+    }
+  }
+}
+
+function beginCubeIntro() {
+  cubeGroup.scale.setScalar(0.86);
+  cubeIntro = { start: performance.now(), duration: CUBE_INTRO_MS };
+}
+
+function updateCubeIntro(now) {
+  if (!cubeIntro) return;
+  const u = Math.min(1, (now - cubeIntro.start) / cubeIntro.duration);
+  const e = u * u * (3 - 2 * u);
+  cubeGroup.scale.setScalar(0.86 + 0.14 * e);
+  if (u >= 1) {
+    cubeGroup.scale.set(1, 1, 1);
+    cubeIntro = null;
+  }
 }
 
 function onResize() {
@@ -1034,6 +1715,7 @@ function onResize() {
 }
 
 window.addEventListener("resize", onResize);
+window.addEventListener("resize", () => updateHandScale());
 
 // --- Players, cards, and placing --------------------------------------------
 // currentPlayer is 0 for Player 1, 1 for Player 2.
@@ -1051,21 +1733,34 @@ let inputLocked = false;
 // (not after a twist). The ids in one offer are always distinct.
 let offeredIds = dealNewOffer();
 
-const turnLabel = document.getElementById("turn");
 const handEl = document.getElementById("hand");
 const underAttackEl = document.getElementById("under-attack");
 
-function dealNewOffer(fixed = null) {
-  if (fixed && fixed.length) return fixed.slice();
-  const pool = SHAPE_IDS.slice();
+function allowedShapeIds() {
+  const allowed = SHAPE_IDS.filter((id) => !blockedShapes.has(id));
+  return allowed.length > 0 ? allowed : SHAPE_IDS.slice();
+}
+
+function shuffled(list) {
+  const pool = list.slice();
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     const swap = pool[i];
     pool[i] = pool[j];
     pool[j] = swap;
   }
-  // If the pool is smaller than the offer size, just offer every shape.
-  return pool.slice(0, Math.min(OFFER_COUNT, pool.length));
+  return pool;
+}
+
+/**
+ * The offer row: a random subset of the allowed shapes, `offerCount` cards,
+ * never repeating a shape in one turn. `offerCount` is at most the number of
+ * allowed shapes (the Setup value "All").
+ */
+function dealNewOffer(fixed = null) {
+  if (fixed && fixed.length) return fixed.slice();
+  const allowed = allowedShapeIds();
+  return shuffled(allowed).slice(0, Math.min(offerCount, allowed.length));
 }
 
 function dealOffer(fixed = null) {
@@ -1092,67 +1787,112 @@ function plusPath(ctx, cx, cy, armLength, armWidth) {
   ctx.closePath();
 }
 
-/** Flat 2.5D art of a shape, used on the offered-shape cards. */
-function paintOfferedShape(ctx, size, shapeId, fillCss, player = 1) {
-  const cx = size / 2;
-  const cy = size / 2 - size * 0.02;
-  const darkCss = sideColorFor(new THREE.Color(fillCss)).getStyle();
-  const stroke = size * 0.07;
-  // Draw a hidden copy first, offset down, for the dark side band and a
-  // black cartoon base, so the card art matches the chunky tokens on the cube.
-  const rim = PLAYER_RIM_CSS[player];
-  const layers = [
-    { dy: size * 0.07, fill: rim, line: rim, width: stroke * 1.35 },
-    { dy: size * 0.04, fill: darkCss, line: rim, width: stroke },
-    { dy: 0, fill: fillCss, line: rim, width: stroke },
-  ];
-  for (const layer of layers) {
-    ctx.save();
-    ctx.translate(0, layer.dy);
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    if (shapeId === "circle") {
-      // A solid filled disc.
-      ctx.beginPath();
-      ctx.arc(cx, cy, size * 0.32, 0, Math.PI * 2);
-      ctx.fillStyle = layer.fill;
-      ctx.strokeStyle = layer.line;
-      ctx.lineWidth = layer.width;
-      ctx.fill();
-      ctx.stroke();
-    } else if (shapeId === "triangle") {
-      // A chunky triangle pointing up.
-      const w = size * 0.36;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - size * 0.33);
-      ctx.lineTo(cx + w, cy + size * 0.27);
-      ctx.lineTo(cx - w, cy + size * 0.27);
-      ctx.closePath();
-      ctx.fillStyle = layer.fill;
-      ctx.strokeStyle = layer.line;
-      ctx.lineWidth = layer.width;
-      ctx.fill();
-      ctx.stroke();
-    } else {
-      ctx.save();
-      ctx.translate(cx, cy);
-      if (shapeId === "cross") ctx.rotate(Math.PI / 4);
-      plusPath(ctx, 0, 0, size * 0.72, size * 0.24);
-      ctx.restore();
-      ctx.fillStyle = layer.fill;
-      ctx.strokeStyle = layer.line;
-      ctx.lineWidth = layer.width;
-      ctx.fill();
-      ctx.stroke();
+// Flat 2D art for the offer cards. Same silhouettes as the tokens on the cube
+// (same proportions as SHAPE_FOOTPRINT / TRIANGLE_W / TRIANGLE_H): a solid
+// ring, a Plus, a Cross (the Plus turned 45 degrees), a Triangle pointing up,
+// and a Square, filled with the player's color and outlined in black. No depth,
+// no shadow.
+
+/** Add the shape's outline path to `ctx`, `f` = overall width, around (0, 0). */
+function cardShapePath(ctx, shapeId, f) {
+  ctx.beginPath();
+  if (shapeId === "circle") {
+    // A hollow ring: the inner circle goes the other way round, so it stays empty.
+    ctx.arc(0, 0, f / 2, 0, Math.PI * 2);
+    ctx.moveTo((f / 2) * RING_INNER, 0);
+    ctx.arc(0, 0, (f / 2) * RING_INNER, 0, Math.PI * 2, true);
+  } else if (shapeId === "square") {
+    // A solid rounded square, same visual weight as the circle (side ≈ 0.86 of the footprint).
+    const s = f * 0.86;
+    const r = s * 0.12;
+    const h = s / 2;
+    ctx.moveTo(-h + r, -h);
+    ctx.lineTo(h - r, -h);
+    ctx.quadraticCurveTo(h, -h, h, -h + r);
+    ctx.lineTo(h, h - r);
+    ctx.quadraticCurveTo(h, h, h - r, h);
+    ctx.lineTo(-h + r, h);
+    ctx.quadraticCurveTo(-h, h, -h, h - r);
+    ctx.lineTo(-h, -h + r);
+    ctx.quadraticCurveTo(-h, -h, -h + r, -h);
+    ctx.closePath();
+  } else if (shapeId === "triangle") {
+    // Same chunky rounded triangle as the token: width f, height 0.88 f, apex up.
+    const w = f;
+    const h = f * 0.88;
+    const v = [
+      [0, -h / 2],
+      [w / 2, h / 2],
+      [-w / 2, h / 2],
+    ];
+    const round = (0.075 / SHAPE_FOOTPRINT) * f;
+    const n = v.length;
+    for (let i = 0; i < n; i++) {
+      const cur = v[i];
+      const prev = v[(i + n - 1) % n];
+      const next = v[(i + 1) % n];
+      const toward = (p) => {
+        const dx = p[0] - cur[0];
+        const dy = p[1] - cur[1];
+        const len = Math.hypot(dx, dy);
+        return [cur[0] + (dx / len) * round, cur[1] + (dy / len) * round];
+      };
+      const a = toward(prev);
+      const b = toward(next);
+      if (i === 0) ctx.moveTo(a[0], a[1]);
+      else ctx.lineTo(a[0], a[1]);
+      ctx.quadraticCurveTo(cur[0], cur[1], b[0], b[1]);
     }
-    ctx.restore();
+    ctx.closePath();
+  } else {
+    if (shapeId === "cross") ctx.rotate(Math.PI / 4);
+    plusPath(ctx, 0, 0, f, f * 0.32);
+    if (shapeId === "cross") ctx.rotate(-Math.PI / 4);
   }
 }
 
-/**
- * A 2.5D, unlit shape in the current player's color, with a dark side band
- * and a black outline. Matches the tokens that sit on the cube.
- */
+/** Draw the flat card icon, then shift it so its visible box is exactly centered. */
+function paintOfferedShape(ctx, size, shapeId, fillCss, rimCss = "#141414") {
+  const f = size * 0.68; // overall shape width, like SHAPE_FOOTPRINT on the cube
+  const outline = (SHAPE_OUTLINE / SHAPE_FOOTPRINT) * f; // outline thickness, same ratio as the tokens
+  const draw = (target, dx, dy, colors) => {
+    target.save();
+    target.translate(dx, dy);
+    target.lineJoin = "round";
+    target.lineCap = "round";
+    cardShapePath(target, shapeId, f);
+    target.lineWidth = outline * 2; // half of it shows outside the fill
+    target.strokeStyle = colors ? rimCss : "#000";
+    target.stroke();
+    if (colors) {
+      target.fillStyle = fillCss;
+      target.fill();
+    }
+    target.restore();
+  };
+  // Measure the real painted box once, then center that box in the canvas.
+  const probe = document.createElement("canvas");
+  probe.width = probe.height = size;
+  const pctx = probe.getContext("2d", { willReadFrequently: true });
+  draw(pctx, size / 2, size / 2, false);
+  const data = pctx.getImageData(0, 0, size, size).data;
+  let x0 = size, y0 = size, x1 = -1, y1 = -1;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (data[(y * size + x) * 4 + 3] > 8) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+  }
+  const shiftX = size / 2 - (x0 + x1 + 1) / 2;
+  const shiftY = size / 2 - (y0 + y1 + 1) / 2;
+  draw(ctx, size / 2 + shiftX, size / 2 + shiftY, true);
+}
+
+/** A flat 2D card icon in `player`'s color with a black outline. */
 function makeOfferedPreview(shapeId, player) {
   const size = 256;
   const canvas = document.createElement("canvas");
@@ -1161,15 +1901,14 @@ function makeOfferedPreview(shapeId, player) {
   canvas.setAttribute("aria-hidden", "true");
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, size, size);
-  paintOfferedShape(ctx, size, shapeId, PLAYER_COLOR_CSS[player], player);
+  paintOfferedShape(ctx, size, shapeId, tokenColorCssFor(shapeId, player), "#141414");
   return canvas;
 }
 
 /** Update the turn label and the selected-card glow to the current player. */
 function updateTurnUi() {
-  turnLabel.textContent = "Player " + (currentPlayer + 1) + "'s turn";
-  // Black or white text with the opposite outline, so it reads on either backdrop.
-  turnLabel.style.color = PLAYER_COLOR_CSS[currentPlayer];
+  // No words on screen for the turn: the backdrop and the cards show whose turn it is.
+  // The player color still tints the Settings panel.
   document.documentElement.style.setProperty(
     "--player-color",
     PLAYER_COLOR_CSS[currentPlayer],
@@ -1311,8 +2050,16 @@ document.addEventListener("keydown", (event) => {
 });
 
 /** Paint the offer row (or the cancel button) into the hand, with no motion. */
+/** Shrink the offer cards a little when many are offered, so the row always fits. */
+function updateHandScale() {
+  const count = Math.max(1, offeredIds.length);
+  const scale = clampNumber((window.innerWidth - 24) / (count * 216), 0.4, 1);
+  handEl.style.setProperty("--card-scale", scale.toFixed(3));
+}
+
 function buildHand() {
   handEl.replaceChildren();
+  updateHandScale();
 
   if (selectedShapeId !== null) {
     const slot = document.createElement("div");
@@ -1360,26 +2107,23 @@ function buildHand() {
     const meta = document.createElement("div");
     meta.className = "shape-card-meta";
 
-    const tags = document.createElement("span");
-    tags.className = "shape-card-tags";
-    for (const tagName of shape.tags) {
-      tags.appendChild(tagIconElement(tagName));
-    }
-
     const ability = document.createElement("span");
     ability.className = "shape-card-ability";
     ability.textContent = shape.ability;
 
-    meta.append(tags, ability);
+    meta.append(ability);
 
     const preview = makeOfferedPreview(shape.id, currentPlayer);
 
-    // The name is hidden until the card is hovered (see style.css).
+    // The name + tag chips are hidden until the card is hovered (see style.css).
+    const title = document.createElement("div");
+    title.className = "shape-card-title";
     const name = document.createElement("span");
     name.className = "shape-card-name";
     name.textContent = shape.name;
+    title.append(name, tagChipRow(shape));
 
-    card.append(meta, preview, name);
+    card.append(meta, preview, title);
     card.addEventListener("click", () => {
       if (handMoving || inputLocked) return;
       selectedShapeId = shape.id;
@@ -1450,6 +2194,27 @@ function makeDiscShape(radius) {
   return shape;
 }
 
+// The Circle is a hollow ring (the inside is empty): inner radius = RING_INNER x outer.
+const RING_INNER = 0.52;
+
+function makeRingShape(outerR, innerR) {
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0, outerR, 0, Math.PI * 2, false);
+  const hole = new THREE.Path();
+  hole.absarc(0, 0, innerR, 0, Math.PI * 2, true);
+  shape.holes.push(hole);
+  return shape;
+}
+
+/** One quarter of the ring, between angles a0 and a1 (radians). */
+function makeRingQuarterShape(outerR, innerR, a0, a1) {
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0, outerR, a0, a1, false);
+  shape.absarc(0, 0, innerR, a1, a0, true);
+  shape.closePath();
+  return shape;
+}
+
 function makePlusShape(armLength, armWidth) {
   const h = armWidth / 2;
   const L = armLength / 2;
@@ -1502,6 +2267,25 @@ function makeTriangleShape(width, height, grow = 0) {
 }
 const TRIANGLE_W = SHAPE_FOOTPRINT * 1.0;
 const TRIANGLE_H = SHAPE_FOOTPRINT * 0.88;
+const SQUARE_SIDE = SHAPE_FOOTPRINT * 0.86;
+
+/** A slightly rounded square, centered, used for the Square token. */
+function makeSquareShape(side, grow = 0) {
+  const h = side / 2 + grow;
+  const r = Math.min(side * 0.12 + grow * 0.6, h * 0.35);
+  const shape = new THREE.Shape();
+  shape.moveTo(-h + r, -h);
+  shape.lineTo(h - r, -h);
+  shape.quadraticCurveTo(h, -h, h, -h + r);
+  shape.lineTo(h, h - r);
+  shape.quadraticCurveTo(h, h, h - r, h);
+  shape.lineTo(-h + r, h);
+  shape.quadraticCurveTo(-h, h, -h, h - r);
+  shape.lineTo(-h, -h + r);
+  shape.quadraticCurveTo(-h, -h, -h + r, -h);
+  shape.closePath();
+  return shape;
+}
 
 function makeExtrude(shape2d, depth) {
   const geo = new THREE.ExtrudeGeometry(shape2d, {
@@ -1516,9 +2300,10 @@ function makeExtrude(shape2d, depth) {
 }
 
 const TOKEN_GEOM = {
-  circle: makeExtrude(makeDiscShape(SHAPE_FOOTPRINT * 0.5), SHAPE_DEPTH),
+  circle: makeExtrude(makeRingShape(SHAPE_FOOTPRINT * 0.5, SHAPE_FOOTPRINT * 0.5 * RING_INNER), SHAPE_DEPTH),
   plus: makeExtrude(makePlusShape(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT * 0.32), SHAPE_DEPTH),
   triangle: makeExtrude(makeTriangleShape(TRIANGLE_W, TRIANGLE_H), SHAPE_DEPTH),
+  square: makeExtrude(makeSquareShape(SQUARE_SIDE), SHAPE_DEPTH),
 };
 // Cross is the plus, turned 45° in the sticker plane.
 TOKEN_GEOM.cross = TOKEN_GEOM.plus;
@@ -1536,7 +2321,10 @@ const OUTLINE_DEPTH = _hullFront - _hullBack;
 const OUTLINE_CENTER_Z = (_hullFront + _hullBack) / 2;
 
 const TOKEN_OUTLINE_GEOM = {
-  circle: makeExtrude(makeDiscShape(SHAPE_FOOTPRINT * 0.5 + SHAPE_OUTLINE), OUTLINE_DEPTH),
+  circle: makeExtrude(
+    makeRingShape(SHAPE_FOOTPRINT * 0.5 + SHAPE_OUTLINE, SHAPE_FOOTPRINT * 0.5 * RING_INNER - SHAPE_OUTLINE),
+    OUTLINE_DEPTH,
+  ),
   plus: makeExtrude(
     makePlusShape(SHAPE_FOOTPRINT + SHAPE_OUTLINE * 2, SHAPE_FOOTPRINT * 0.32 + SHAPE_OUTLINE * 2),
     OUTLINE_DEPTH,
@@ -1545,8 +2333,31 @@ const TOKEN_OUTLINE_GEOM = {
     makeTriangleShape(TRIANGLE_W, TRIANGLE_H, SHAPE_OUTLINE),
     OUTLINE_DEPTH,
   ),
+  square: makeExtrude(makeSquareShape(SQUARE_SIDE, SHAPE_OUTLINE), OUTLINE_DEPTH),
 };
 TOKEN_OUTLINE_GEOM.cross = TOKEN_OUTLINE_GEOM.plus;
+
+// A damaged Circle splits into 4 quarter pieces that slide apart sideways, so the
+// four pieces get their own geometry (cap, side band and black hull each).
+const CIRCLE_PIECES = [0, 1, 2, 3].map((k) => {
+  const R = SHAPE_FOOTPRINT * 0.5;
+  const r = R * RING_INNER;
+  const a0 = (k * Math.PI) / 2;
+  const a1 = ((k + 1) * Math.PI) / 2;
+  const mid = (a0 + a1) / 2;
+  const grow = SHAPE_OUTLINE / ((R + r) / 2); // angle that adds the black rim along the cut edges
+  return {
+    dir: [Math.cos(mid), Math.sin(mid)],
+    body: makeExtrude(makeRingQuarterShape(R, r, a0, a1), SHAPE_DEPTH),
+    hull: makeExtrude(
+      makeRingQuarterShape(R + SHAPE_OUTLINE, r - SHAPE_OUTLINE, a0 - grow, a1 + grow),
+      OUTLINE_DEPTH,
+    ),
+    cap: makeCapGeometry(makeRingQuarterShape(R, r, a0, a1)),
+  };
+});
+const SPLIT_GAP = 0.09; // how far each quarter slides out once the Circle is damaged
+const SPLIT_BREAK = 0.8; // and how far when it breaks
 
 function makeSideMaterial(color, opacity) {
   return new THREE.MeshBasicMaterial({
@@ -1597,7 +2408,7 @@ function makeOutlineMaterial(opacity, player = 1) {
  * child of a sticker, sitting on the sticker's +Z (outward) axis.
  */
 function makeShapeToken(shapeId, player, opacity = 1, heading = 0) {
-  const color = PLAYER_COLORS[player].clone();
+  const color = tokenColorFor(shapeId, player);
   const group = new THREE.Group();
   group.userData = {
     kind: "token",
@@ -1624,10 +2435,12 @@ function makeShapeToken(shapeId, player, opacity = 1, heading = 0) {
   // A flat, bright cap sits on the front so the player's color pops.
   const capShape =
     shapeId === "circle"
-      ? makeDiscShape(SHAPE_FOOTPRINT * 0.5)
+      ? makeRingShape(SHAPE_FOOTPRINT * 0.5, SHAPE_FOOTPRINT * 0.5 * RING_INNER)
       : shapeId === "triangle"
         ? makeTriangleShape(TRIANGLE_W, TRIANGLE_H)
-        : makePlusShape(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT * 0.32);
+        : shapeId === "square"
+          ? makeSquareShape(SQUARE_SIDE)
+          : makePlusShape(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT * 0.32);
   const cap = new THREE.Mesh(makeCapGeometry(capShape), makeTopMaterial(color, opacity));
   cap.position.z = SHAPE_DEPTH / 2 + CAP_LIFT;
   cap.name = "tokenCap";
@@ -1640,8 +2453,35 @@ function makeShapeToken(shapeId, player, opacity = 1, heading = 0) {
     cap.rotation.z = Math.PI / 4;
   }
 
-  // Tough shapes (Circle) show cracks and a chipped piece after a hit.
-  if (shapeIsTough(shapeId)) {
+  // The Circle splits into 4 quarter pieces when damaged (hidden until then).
+  if (shapeId === "circle") {
+    const pieces = new THREE.Group();
+    pieces.name = "splitPieces";
+    pieces.visible = false;
+    CIRCLE_PIECES.forEach((piece, k) => {
+      const part = new THREE.Group();
+      part.name = "piece" + k;
+      const hull = new THREE.Mesh(piece.hull, makeOutlineMaterial(opacity, player));
+      hull.position.z = OUTLINE_CENTER_Z;
+      hull.renderOrder = 1;
+      hull.raycast = () => {};
+      const band = new THREE.Mesh(piece.body, [makeFacesMaterial(), makeSideMaterial(color, opacity)]);
+      band.renderOrder = 2;
+      band.raycast = () => {};
+      const top = new THREE.Mesh(piece.cap, makeTopMaterial(color, opacity));
+      top.position.z = SHAPE_DEPTH / 2 + CAP_LIFT;
+      top.renderOrder = 3;
+      top.raycast = () => {};
+      part.add(hull, band, top);
+      pieces.add(part);
+    });
+    pieces.raycast = () => {};
+    group.add(pieces);
+    group.userData.splitOffset = 0;
+  }
+
+  // Other Tough shapes (Square) show cracks and a chipped piece after a hit.
+  if (shapeIsTough(shapeId) && shapeId !== "circle") {
     const cracks = new THREE.Mesh(
       new THREE.PlaneGeometry(SHAPE_FOOTPRINT, SHAPE_FOOTPRINT),
       new THREE.MeshBasicMaterial({
@@ -1703,17 +2543,92 @@ function shapeIsTough(shapeId) {
   return (SHAPES[shapeId]?.tags || []).includes("Tough");
 }
 
-/** Show or hide the broken-apart look on a damaged Tough token. */
-function setTokenDamage(token, damaged) {
+/**
+ * How many hits a Tough token has taken (0 = undamaged). Circle has 2 HP so
+ * one hit is stage 1; Square has 5 HP so it can show stages 1..4.
+ */
+function damageStageOf(sticker) {
+  if (!sticker || !shapeIsTough(sticker.userData.shape)) return 0;
+  const maxHp = SHAPES[sticker.userData.shape]?.hp || 1;
+  const hp = sticker.userData.hp;
+  if (!(hp > 0) || hp >= maxHp) return 0;
+  return maxHp - hp;
+}
+
+/** Show cracks (and, on later stages, a chip) on a damaged Tough token. */
+/** Put the Circle's 4 quarter pieces `offset` out from the center (sideways, along each diagonal). */
+function setCirclePieceOffset(token, offset) {
+  const pieces = token.getObjectByName("splitPieces");
+  if (!pieces) return;
+  token.userData.splitOffset = offset;
+  CIRCLE_PIECES.forEach((piece, k) => {
+    const part = pieces.getObjectByName("piece" + k);
+    if (part) part.position.set(piece.dir[0] * offset, piece.dir[1] * offset, 0);
+  });
+}
+
+/** Slide the Circle's pieces to `target` over `ms` (ease-out). */
+function animateCircleSplit(token, target, ms = 170) {
+  const from = token.userData.splitOffset || 0;
+  const start = performance.now();
+  const id = (token.userData.splitAnim = (token.userData.splitAnim || 0) + 1);
+  function frame(now) {
+    if (token.userData.splitAnim !== id) return;
+    const u = ms <= 0 ? 1 : Math.min(1, (now - start) / ms);
+    const e = 1 - (1 - u) * (1 - u);
+    setCirclePieceOffset(token, from + (target - from) * e);
+    if (u < 1) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+function setTokenDamage(token, stage) {
   if (!token) return;
+  if (stage === true) stage = 1;
+  if (stage === false || stage == null) stage = 0;
+  stage = Math.max(0, Math.min(CRACK_STAGE_COUNT, Number(stage) || 0));
+  if (token.userData.shapeId === "circle") {
+    // The Circle does not crack: it splits into 4 parts that slide apart sideways.
+    const wasSplit = !!token.userData.circleSplit;
+    const split = stage > 0;
+    for (const name of ["tokenOutline", "tokenBody", "tokenCap"]) {
+      const part = token.getObjectByName(name);
+      if (part) part.visible = !split;
+    }
+    const pieces = token.getObjectByName("splitPieces");
+    if (pieces) pieces.visible = split;
+    token.userData.split = false; // no tilt for a split Circle (the quarters are the "broken" look)
+    token.userData.circleSplit = split;
+    token.userData.damageStage = stage;
+    if (split && !wasSplit) {
+      setCirclePieceOffset(token, 0);
+      animateCircleSplit(token, SPLIT_GAP);
+    } else if (split) {
+      animateCircleSplit(token, SPLIT_GAP, 0);
+    } else {
+      token.userData.splitAnim = (token.userData.splitAnim || 0) + 1;
+      setCirclePieceOffset(token, 0);
+    }
+    token.userData.circleSplitShown = split;
+    if (!token.userData.animating) token.rotation.z = 0;
+    return;
+  }
   const cracks = token.getObjectByName("damageCracks");
   const chip = token.getObjectByName("damageChip");
-  if (cracks) cracks.visible = !!damaged;
-  if (chip) chip.visible = !!damaged;
+  if (cracks) {
+    cracks.visible = stage > 0;
+    if (stage > 0 && cracks.material) {
+      cracks.material.map = crackStageTextures[stage - 1];
+      cracks.material.needsUpdate = true;
+    }
+  }
+  // Circle (one damage stage) keeps the chip; Square gets it from stage 3 on.
+  if (chip) chip.visible = stage >= 3 || (stage >= 1 && (token.userData.shapeId === "circle" || !SHAPES[token.userData.shapeId] || (SHAPES[token.userData.shapeId].hp || 1) <= 2));
   // A tiny split, so the token looks slightly broken, not just drawn on.
-  token.userData.split = !!damaged;
-  if (damaged) {
-    token.rotation.z = 0.04;
+  token.userData.split = stage > 0;
+  token.userData.damageStage = stage;
+  if (stage > 0) {
+    token.rotation.z = 0.03 + 0.015 * Math.min(stage, 3);
   } else if (!token.userData.animating) {
     token.rotation.z = 0;
   }
@@ -1771,7 +2686,7 @@ function updateGhost() {
     activeTwist === null &&
     !inputLocked &&
     sticker !== null &&
-    sticker.userData.owner === null;
+    !isOccupied(sticker);
   if (!show) {
     hideGhost();
     return;
@@ -1795,7 +2710,9 @@ let placeHeading = 0; // which way a Rotate shape (Triangle) will face when plac
 
 function placeShape(sticker, shapeId, player, heading = 0) {
   markInput();
-  sticker.userData.owner = player;
+  // Neutral shapes belong to no player once placed: the placer just puts
+  // it down. Both sides can attack it. It still blocks the square.
+  sticker.userData.owner = isNeutralShape(shapeId) ? null : player;
   sticker.userData.heading = isRotatableShape(shapeId) ? heading : 0;
   sticker.userData.placedAt = ++placeCounter;
   sticker.userData.shape = shapeId;
@@ -1808,7 +2725,7 @@ function placeShape(sticker, shapeId, player, heading = 0) {
   const token = makeShapeToken(shapeId, player, 1, sticker.userData.heading);
   sticker.add(token);
   sticker.userData.token = token;
-  setTokenDamage(token, sticker.userData.hp === 1 && shapeIsTough(shapeId));
+  setTokenDamage(token, damageStageOf(sticker));
   refreshElectric();
 }
 
@@ -1841,7 +2758,7 @@ function hasPendingAttacks(victimPlayer, attackerPlayer) {
   return stickers.some(
     (s) =>
       isLiveAttacker(s, attackerPlayer) &&
-      attackTargetsFor(s).some((target) => target.userData.owner === victimPlayer),
+      attackTargetsFor(s).some((target) => isHittableBy(target, attackerPlayer)),
   );
 }
 
@@ -1894,7 +2811,6 @@ async function finishMove(options = {}) {
 }
 
 updateTurnUi();
-renderHand();
 applyViewOffset();
 requestAnimationFrame(applyViewOffset);
 
@@ -1925,18 +2841,88 @@ setSensitivity(sensitivity);
 
 sensitivitySlider.addEventListener("input", () => setSensitivity(sensitivitySlider.value));
 
+function closeSettingsPanel() {
+  settingsPanel.hidden = true;
+  settingsButton.setAttribute("aria-expanded", "false");
+  mainMenuButton.classList.remove("confirm");
+  mainMenuButton.textContent = "Main menu";
+}
+
 settingsButton.addEventListener("click", () => {
   const open = settingsPanel.hidden;
-  settingsPanel.hidden = !open;
-  settingsButton.setAttribute("aria-expanded", String(open));
+  if (!open) {
+    closeSettingsPanel();
+    return;
+  }
+  settingsPanel.hidden = false;
+  settingsButton.setAttribute("aria-expanded", "true");
+  // Main menu only makes sense in a game, and not in the middle of an attack.
+  mainMenuButton.hidden = screen !== "game";
+  mainMenuButton.disabled = inputLocked;
+});
+
+// Idle spin: on/off, saved.
+const idleToggle = document.getElementById("idle-toggle");
+function setIdleSpin(on) {
+  idleSpinEnabled = on;
+  idleToggle.checked = on;
+  // Off stops the game cube's idle spin at once. The menu cube is unaffected.
+  if (!on) idleSpinAmount = 0;
+  try {
+    localStorage.setItem(IDLE_SPIN_KEY, on ? "on" : "off");
+  } catch (error) {
+    // Not saved; it still works for this visit.
+  }
+}
+idleToggle.addEventListener("change", () => setIdleSpin(idleToggle.checked));
+setIdleSpin(idleSpinEnabled);
+
+const particlesToggle = document.getElementById("particles-toggle");
+function setParticles(on) {
+  particlesEnabled = on;
+  particlesToggle.checked = on;
+  try {
+    localStorage.setItem(PARTICLES_KEY, on ? "on" : "off");
+  } catch (error) {
+    // Not saved; it still works for this visit.
+  }
+}
+particlesToggle.addEventListener("change", () => setParticles(particlesToggle.checked));
+setParticles(particlesEnabled);
+
+// Controls: a window listing every control.
+const controlsButton = document.getElementById("controls-button");
+const controlsWindow = document.getElementById("controls-window");
+controlsButton.addEventListener("click", () => {
+  closeSettingsPanel();
+  controlsWindow.hidden = false;
+});
+
+// Main menu (in game): asks twice, so a stray click cannot drop a game.
+const mainMenuButton = document.getElementById("main-menu-button");
+let mainMenuConfirmTimer = 0;
+mainMenuButton.addEventListener("click", () => {
+  if (inputLocked) return;
+  if (!mainMenuButton.classList.contains("confirm")) {
+    mainMenuButton.classList.add("confirm");
+    mainMenuButton.textContent = "Leave game?";
+    clearTimeout(mainMenuConfirmTimer);
+    mainMenuConfirmTimer = setTimeout(() => {
+      mainMenuButton.classList.remove("confirm");
+      mainMenuButton.textContent = "Main menu";
+    }, 3000);
+    return;
+  }
+  clearTimeout(mainMenuConfirmTimer);
+  closeSettingsPanel();
+  leaveToTitle();
 });
 
 // Clicking anywhere else closes the panel.
 document.addEventListener("pointerdown", (event) => {
   if (settingsPanel.hidden) return;
   if (settingsPanel.contains(event.target) || settingsButton.contains(event.target)) return;
-  settingsPanel.hidden = true;
-  settingsButton.setAttribute("aria-expanded", "false");
+  closeSettingsPanel();
 });
 
 // --- Hover and click --------------------------------------------------------
@@ -1971,8 +2957,21 @@ function stickerAtPointer(event) {
  * square is hovered. Occupied squares do not change on hover.
  */
 function paintSticker(sticker) {
-  sticker.material.color.copy(cellColorFor(sticker));
-  updatePaintOverlay(sticker);
+  const key = markKeyOf(sticker);
+  sticker.userData.paintKey = key;
+  const preview = previewState.get(sticker); // undefined, false (range) or true (hovered square)
+  if (key === null && preview === undefined) {
+    sticker.material.map = CUBE_STYLES[styleOfSticker(sticker)].wood
+      ? woodTextures[sticker.id % woodTextures.length]
+      : stickerTexture;
+    sticker.material.color.copy(cellColorFor(sticker));
+    return;
+  }
+  // The sticker becomes one flat color (white tint x a flat-color texture).
+  let css = key !== null ? PAINT_CSS[key] : "#" + cellColorFor(sticker).getHexString();
+  if (preview !== undefined) css = mixCss(css, PREVIEW_TINT_CSS[preview ? 1 : 0][currentPlayer], preview ? 0.92 : 0.7);
+  sticker.material.map = textureForCss(css);
+  sticker.material.color.setRGB(1, 1, 1);
 }
 
 function stickerFromObject(obj) {
@@ -1990,7 +2989,7 @@ function setHovered(sticker, event) {
     if (hoveredSticker) paintSticker(hoveredSticker, true);
     updateGhost();
   }
-  const canPlace = hoveredSticker && hoveredSticker.userData.owner === null && selectedShapeId !== null;
+  const canPlace = hoveredSticker && !isOccupied(hoveredSticker) && selectedShapeId !== null;
   renderer.domElement.style.cursor = canPlace ? "pointer" : "default";
   updateUnderAttackLabel(sticker, event);
 }
@@ -2227,23 +3226,37 @@ function triangleDirection(sticker, out, heading = sticker.userData.heading || 0
   return out.set(Math.sin(h), Math.cos(h), 0).applyQuaternion(_tmpQ).normalize();
 }
 
+const TRIANGLE_RANGE = 2; // squares it attacks straight ahead
+
 /**
- * Every square in a straight line in the direction a Triangle faces, on its
- * own face only: the line stops at the cube edge (no wrapping around).
+ * The 2 squares straight in front of a Triangle, along its facing. The line
+ * wraps over cube edges like the Plus and Cross do (live neighbors, so it
+ * follows twists): when it steps onto the next face the direction is carried
+ * across the edge, so it keeps going straight on that face.
  */
 function triangleTargets(sticker, heading = sticker.userData.heading || 0) {
   const dir = triangleDirection(sticker, new THREE.Vector3(), heading);
   const normal = stickerWorldNormal(sticker, new THREE.Vector3());
   const line = [];
   let cur = sticker;
-  for (let step = 0; step < 4; step++) {
+  for (let step = 0; step < TRIANGLE_RANGE; step++) {
     const here = stickerWorldPos(cur, new THREE.Vector3());
     let next = null;
     for (const nb of cardNeighbors.get(cur) || []) {
-      if (stickerWorldNormal(nb, new THREE.Vector3()).dot(normal) < 0.85) continue; // another face
-      const delta = stickerWorldPos(nb, new THREE.Vector3()).sub(here);
-      if (delta.dot(dir) > SPACING * 0.8) {
+      const nbNormal = stickerWorldNormal(nb, new THREE.Vector3());
+      if (nbNormal.dot(normal) >= 0.85) {
+        // Same face: the neighbor straight ahead.
+        const delta = stickerWorldPos(nb, new THREE.Vector3()).sub(here);
+        if (delta.dot(dir) > SPACING * 0.8) {
+          next = nb;
+          break;
+        }
+      } else if (nbNormal.dot(dir) > 0.85) {
+        // Over the edge: the face we are walking toward. Going straight on
+        // there means heading away from the edge, i.e. against the old normal.
         next = nb;
+        dir.copy(normal).negate();
+        normal.copy(nbNormal);
         break;
       }
     }
@@ -2274,17 +3287,21 @@ function attackTargetsFor(
 function underAttackCount(sticker) {
   if (!sticker) return 0;
   const victim = currentPlayer;
-  const owner = sticker.userData.owner;
+  const occupied = isOccupied(sticker);
+  const neutral = occupied && isNeutralShape(sticker.userData.shape);
   // Empty squares count too: N is how many enemy attacks would hit a
   // shape if the current player placed one there. Occupied squares only
-  // count when they already belong to the current player.
-  if (owner !== null && owner !== victim) return 0;
+  // count when they already belong to the current player. Neutrals are
+  // owned by no one, so attackers from both sides count.
+  if (occupied && !neutral && sticker.userData.owner !== victim) return 0;
   const enemy = 1 - victim;
   let n = 0;
   for (const other of stickers) {
-    if (other.userData.owner !== enemy) continue;
-    const shape = other.userData.shape;
-    if (!isAttackerShape(shape)) continue;
+    const attackerPlayer = other.userData.owner;
+    if (attackerPlayer !== 0 && attackerPlayer !== 1) continue;
+    if (!isAttackerShape(other.userData.shape)) continue;
+    if (!other.userData.token || other.userData.hp <= 0) continue;
+    if (!neutral && attackerPlayer !== enemy) continue;
     if (attackTargetsFor(other).includes(sticker)) n += 1;
   }
   return n;
@@ -2317,16 +3334,29 @@ function updateUnderAttackLabel(sticker, event) {
 // gets a glow on each mark and a zig-zag bolt between neighbors. This is
 // only a visual for now; the game does not end yet.
 
-const electricRuns = []; // { player, stickers: Sticker[] }
+const electricRuns = []; // { player, stickers: Sticker[], closed }
+// While a slice is turning, the marks on it (every sticker of its cubies) hide
+// their attack range and any electric row they are part of. They come back,
+// recomputed for the new positions, when the turn ends.
+let twistingStickers = new Set();
+
+function ownerForElectric(sticker) {
+  const owner = sticker.userData.owner;
+  if (owner !== 0 && owner !== 1) return null;
+  // Neutral shapes do not count toward electric rows; they just sit in the way.
+  if (isNeutralShape(sticker.userData.shape)) return null;
+  return owner;
+}
 
 function runsOnPath(path, wrap) {
   const n = path.length;
   if (n < 3) return;
-  const owners = path.map((s) => s.userData.owner);
+  const owners = path.map(ownerForElectric);
   const takeRun = (start, length, player) => {
     const cells = [];
     for (let k = 0; k < length; k++) cells.push(path[(start + k) % n]);
-    electricRuns.push({ player, stickers: cells });
+    // A closed loop (the whole belt) has no ends; any other run has two.
+    electricRuns.push({ player, stickers: cells, closed: wrap && length === n });
   };
   if (wrap) {
     // Flatten the circular path so a run that crosses the seam is one run.
@@ -2364,17 +3394,20 @@ function runsOnPath(path, wrap) {
 }
 
 // --- Attack range paint ------------------------------------------------------
-// Every placed shape paints its own square and every square it attacks (same
-// targeting as a real attack) in its player's color. A square painted by both
-// players shows the two colors mixed. Circles have no range, so only their own
-// square is painted. Rebuilt whenever shapes are placed, destroyed or moved.
+// Every placed Attacker paints every square it attacks in its player's color.
+// A shape also paints its own square, except Neutral shapes (they do not mark
+// the square for you). A square painted by both players shows the two colors
+// mixed. Circles have no range, so only their own square is painted. Rebuilt
+// whenever shapes are placed, destroyed or moved.
 function refreshRangePaint() {
   for (const sticker of stickers) sticker.userData.rangeFlags = null;
   for (const sticker of stickers) {
     const player = sticker.userData.owner;
     if (player !== 0 && player !== 1) continue;
     if (!sticker.userData.token || sticker.userData.hp <= 0) continue;
+    if (twistingStickers.has(sticker)) continue; // its range is hidden while its slice turns
     for (const target of attackTargetsFor(sticker)) {
+      if (twistingStickers.has(target)) continue; // so is range painted onto the turning slice
       if (!target.userData.rangeFlags) target.userData.rangeFlags = [false, false];
       target.userData.rangeFlags[player] = true;
     }
@@ -2387,78 +3420,25 @@ function refreshRangePaint() {
 // squares the shape would attack from there (using the Triangle's current
 // facing), in the current player's color. It is a brighter, outlined overlay
 // so it never looks like the permanent paint.
-const PREVIEW_LIFT = 0.022;
-const previewOverlays = new Map(); // sticker -> overlay mesh
-
-/**
- * Preview tiles: the whole sticker like the permanent marks, but a see-through, light
- * tint of the current player's color (no rims). The hovered square itself is
- * stronger than the range squares.
- */
-function makePreviewTexture(player, strong) {
-  const size = 256;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  ctx.clearRect(0, 0, size, size);
-  // A brighter tint of the player's color, see-through, so it reads as
-  // "this is where it would go".
-  const bright = PLAYER_COLORS[player].clone().lerp(new THREE.Color(0xffffff), strong ? 0.45 : 0.3);
-  const inset = 0; // the whole sticker, like the permanent marks
-  ctx.globalAlpha = strong ? 0.92 : 0.7;
-  ctx.fillStyle = "#" + bright.getHexString();
-  ctx.fillRect(inset, inset, size - inset * 2, size - inset * 2);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.generateMipmaps = false;
-  texture.minFilter = THREE.LinearFilter;
-  return texture;
-}
-const previewTextures = {
-  range: [makePreviewTexture(0, false), makePreviewTexture(1, false)],
-  strong: [makePreviewTexture(0, true), makePreviewTexture(1, true)],
-};
-
-function previewOverlayFor(sticker) {
-  let overlay = previewOverlays.get(sticker);
-  if (!overlay) {
-    overlay = new THREE.Mesh(
-      stickerGeometry,
-      new THREE.MeshBasicMaterial({
-        transparent: true,
-        depthWrite: false,
-        toneMapped: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      }),
-    );
-    overlay.position.z = PREVIEW_LIFT;
-    overlay.raycast = () => {}; // clicks and hover go to the sticker underneath
-    overlay.visible = false;
-    overlay.name = "previewTint";
-    sticker.add(overlay);
-    previewOverlays.set(sticker, overlay);
-  }
-  return overlay;
-}
+// While previewing, the sticker itself shows a brighter tint of the current
+// player's color mixed over whatever it shows now (the same no-overlay trick as
+// the marks). The hovered square is stronger than the range squares.
+const previewState = new Map(); // sticker -> true (hovered square) or false (range square)
+const PREVIEW_TINT_CSS = [0.3, 0.45].map((t) => PLAYER_COLOR_CSS.map((css) => mixCss(css, "#ffffff", t)));
 
 function hidePreview() {
-  for (const overlay of previewOverlays.values()) overlay.visible = false;
+  if (previewState.size === 0) return;
+  const old = [...previewState.keys()];
+  previewState.clear();
+  for (const sticker of old) paintSticker(sticker);
 }
 
-/** Outline `sticker` and the squares `shapeId` would attack from it. */
+/** Preview `sticker` and the squares `shapeId` would attack from it. */
 function showPreview(sticker, shapeId, heading) {
   hidePreview();
-  const show = (target, strong) => {
-    const overlay = previewOverlayFor(target);
-    overlay.material.map = (strong ? previewTextures.strong : previewTextures.range)[currentPlayer];
-    overlay.material.needsUpdate = true;
-    overlay.material.opacity = 1;
-    overlay.visible = true;
-  };
-  for (const target of attackTargetsFor(sticker, shapeId, heading)) show(target, false);
-  show(sticker, true);
+  for (const target of attackTargetsFor(sticker, shapeId, heading)) previewState.set(target, false);
+  previewState.set(sticker, true);
+  for (const target of previewState.keys()) paintSticker(target);
 }
 
 function refreshElectric() {
@@ -2466,6 +3446,12 @@ function refreshElectric() {
   for (const belt of straightBelts) runsOnPath(belt, true);
   for (const belt of diagonalBelts) runsOnPath(belt, true);
   for (const path of faceDiagonals) runsOnPath(path, false);
+  if (twistingStickers.size > 0) {
+    // Any row that touches a mark on the turning slice is hidden until the turn ends.
+    for (let i = electricRuns.length - 1; i >= 0; i--) {
+      if (electricRuns[i].stickers.some((s) => twistingStickers.has(s))) electricRuns.splice(i, 1);
+    }
+  }
   rebuildElectricMeshes();
   refreshRangePaint();
 }
@@ -2517,7 +3503,64 @@ function clearElectricMeshes() {
     const child = electricGroup.children[0];
     electricGroup.remove(child);
     if (child.geometry) child.geometry.dispose();
+    if (child.userData && child.userData.kind === "orb") {
+      child.traverse((part) => {
+        if (part.geometry) part.geometry.dispose();
+        if (part.material) part.material.dispose();
+      });
+    }
   }
+}
+
+// A tesla orb sits at each end of an electric row (3 or more): a glowing sphere
+// with a black cartoon outline and a soft halo, clearly bigger than the little
+// ring on each mark in the row. It is plain meshes (no particles), so the
+// Particle setting does not affect it.
+const ORB_RADIUS = 0.3;
+const ORB_GEO = new THREE.SphereGeometry(ORB_RADIUS, 24, 16);
+const ORB_OUTLINE_GEO = new THREE.SphereGeometry(ORB_RADIUS + 0.04, 24, 16);
+const ORB_CORE_GEO = new THREE.SphereGeometry(ORB_RADIUS * 0.45, 16, 12);
+
+function makeTeslaOrb(sticker, player) {
+  const group = new THREE.Group();
+  group.userData = { kind: "orb", sticker, player };
+  const color = PLAYER_COLORS[player];
+  const outline = new THREE.Mesh(
+    ORB_OUTLINE_GEO,
+    new THREE.MeshBasicMaterial({ color: 0x141414, toneMapped: false, side: THREE.BackSide }),
+  );
+  outline.name = "orbOutline";
+  const shell = new THREE.Mesh(
+    ORB_GEO,
+    new THREE.MeshBasicMaterial({ color: color.clone().lerp(new THREE.Color(0xffffff), 0.25), toneMapped: false }),
+  );
+  shell.name = "orbShell";
+  const core = new THREE.Mesh(
+    ORB_CORE_GEO,
+    new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+  );
+  core.name = "orbCore";
+  const halo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: starDot,
+      color: color.clone(),
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    }),
+  );
+  halo.scale.set(1.5, 1.5, 1);
+  halo.name = "orbHalo";
+  for (const part of [outline, shell, core, halo]) part.raycast = () => {};
+  outline.renderOrder = 6;
+  shell.renderOrder = 7;
+  core.renderOrder = 8;
+  halo.renderOrder = 6;
+  group.add(halo, outline, shell, core);
+  group.raycast = () => {};
+  return group;
 }
 
 /** A point floating just off a sticker's face. */
@@ -2710,6 +3753,14 @@ function rebuildElectricMeshes() {
       ring.userData = { kind: "glow", sticker, player: run.player };
       electricGroup.add(ring);
     }
+    // A bigger tesla orb at each end of a row that has ends.
+    if (!run.closed && run.stickers.length >= 3) {
+      const first = run.stickers[0];
+      const last = run.stickers[run.stickers.length - 1];
+      for (const end of first === last ? [first] : [first, last]) {
+        electricGroup.add(makeTeslaOrb(end, run.player));
+      }
+    }
   }
 }
 
@@ -2729,6 +3780,15 @@ function updateElectricFx(time) {
       const pulse = 0.85 + 0.15 * Math.sin(time * 8 + child.position.x * 3);
       child.scale.setScalar(pulse);
       if (child.material) child.material.opacity = 0.45 + 0.35 * (0.5 + 0.5 * Math.sin(time * 10));
+    } else if (data.kind === "orb" && data.sticker) {
+      const sticker = data.sticker;
+      stickerWorldPos(sticker, child.position);
+      stickerWorldNormal(sticker, _tmpN);
+      child.position.addScaledVector(_tmpN, BOLT_LIFT + 0.12);
+      const beat = 1 + 0.1 * Math.sin(time * 7 + sticker.id);
+      child.scale.setScalar(beat);
+      const halo = child.getObjectByName("orbHalo");
+      if (halo) halo.material.opacity = 0.55 + 0.3 * (0.5 + 0.5 * Math.sin(time * 9 + sticker.id));
     } else if (data.a && data.b) {
       const key = data.a.id + "-" + data.b.id + "-" + data.phase;
       if (key !== lastKey) {
@@ -2750,14 +3810,15 @@ function updateElectricFx(time) {
 // lift, no scale, no slam. The hit (damage + particles) lands the moment the
 // spin finishes. Triangle: it slides back a little (flat on the surface, away
 // from the way it faces), then lunges forward to its spot, and the hit lands
-// on that forward strike, then it turns 90 degrees clockwise (flat, as seen
-// from outside the face) and keeps that facing for good. Attackers go one at a time.
+// on that forward strike, then it turns 90 degrees clockwise (flat, as seen from
+// outside the face) and keeps the new facing. With nothing to hit it is skipped and
+// does not turn. Attackers go one at a time.
 const ATTACK_MS = 400; // the spin, eased in and out
 const ATTACK_SPIN_TURNS = 1; // exactly one full turn
 const TRIANGLE_PULL_MS = 240; // slide back (ease-out)
 const TRIANGLE_LUNGE_MS = 160; // lunge forward (ease-in), hit at the end
 const TRIANGLE_PULL_DISTANCE = 0.26; // how far it slides back
-const TRIANGLE_TURN_MS = 150; // after the hit it turns a quarter turn clockwise
+const TRIANGLE_TURN_MS = 150; // the quarter turn after its attack (clockwise, flat)
 const ATTACK_PAUSE_MS = 200; // short breather before the next attacker
 
 // --- Particles (flat cartoon bursts, pooled, unlit) -------------------------
@@ -2898,8 +3959,9 @@ function spawnFlash(origin, normal) {
  * along the direction from attacker to victim within the victim's face.
  */
 function spawnHitBurst(sticker, attacker) {
+  if (!particlesEnabled) return;
   const owner = sticker.userData.owner;
-  const color = PLAYER_COLORS[owner === 0 || owner === 1 ? owner : currentPlayer].clone();
+  const color = tokenColorFor(sticker.userData.shape, owner === 0 || owner === 1 ? owner : currentPlayer);
   stickerWorldPos(sticker, _partOrigin);
   stickerWorldNormal(sticker, _partNormal);
 
@@ -2928,8 +3990,9 @@ function spawnHitBurst(sticker, attacker) {
 
 /** A destroyed shape: a bigger burst of chunks in every direction. */
 function spawnDestroyBurst(sticker) {
+  if (!particlesEnabled) return;
   const owner = sticker.userData.owner;
-  const color = PLAYER_COLORS[owner === 0 || owner === 1 ? owner : currentPlayer].clone();
+  const color = tokenColorFor(sticker.userData.shape, owner === 0 || owner === 1 ? owner : currentPlayer);
   stickerWorldPos(sticker, _partOrigin);
   stickerWorldNormal(sticker, _partNormal);
   spawnFlash(_partOrigin, _partNormal);
@@ -3008,9 +4071,32 @@ function popDestroy(sticker) {
     spawnDestroyBurst(sticker);
     token.userData.animating = true;
     const start = performance.now();
-    const duration = 280;
+    const isCircle = token.userData.shapeId === "circle";
+    const duration = isCircle ? 360 : 280;
+    if (isCircle) {
+      // Breaking: the 4 quarters slide far apart sideways and fade away.
+      for (const name of ["tokenOutline", "tokenBody", "tokenCap"]) {
+        const part = token.getObjectByName(name);
+        if (part) part.visible = false;
+      }
+      const pieces = token.getObjectByName("splitPieces");
+      if (pieces) pieces.visible = true;
+      token.userData.splitAnim = (token.userData.splitAnim || 0) + 1;
+      token.userData.breakFrom = token.userData.splitOffset || 0;
+    }
     function frame(now) {
       const u = Math.min(1, (now - start) / duration);
+      if (isCircle) {
+        const e = 1 - (1 - u) * (1 - u);
+        setCirclePieceOffset(token, token.userData.breakFrom + (SPLIT_BREAK - token.userData.breakFrom) * e);
+        setTokenOpacity(token, Math.max(0, 1 - u * u));
+        if (u < 1) requestAnimationFrame(frame);
+        else {
+          clearStickerMark(sticker);
+          resolve();
+        }
+        return;
+      }
       if (u < 0.28) {
         const s = 1 + 0.35 * (u / 0.28);
         token.scale.setScalar(s);
@@ -3031,14 +4117,10 @@ function popDestroy(sticker) {
 }
 
 /**
- * Play one attacker's motion: one full spin around the sticker normal, flat on
- * the surface. The hit lands when the spin ends. Resolve when the motion (and
- * any destroy pops) are done.
- */
-/**
- * After a Triangle attacks, it turns 90 degrees clockwise (seen from outside
- * the face), flat on the surface. Its stored facing changes for good, so its
- * next attack, the Under attack counts and the range paint use the new way.
+ * After a real attack a Triangle turns 90 degrees clockwise,
+ * seen from outside the face, flat on the surface. Its stored facing changes
+ * for good, so its next attack, the Under attack counts, the range paint and
+ * the hover preview all use the new way.
  */
 function turnTriangle(attacker, token) {
   return new Promise((resolve) => {
@@ -3055,7 +4137,7 @@ function turnTriangle(attacker, token) {
         requestAnimationFrame(frame);
         return;
       }
-      // Still the same Triangle (it could not be destroyed by its own attack)?
+      // Still the same Triangle?
       if (attacker.userData.token === token) {
         const next = (from + 1) % 4;
         attacker.userData.heading = next;
@@ -3068,10 +4150,15 @@ function turnTriangle(attacker, token) {
   });
 }
 
+/**
+ * Play one attacker's motion: one full spin around the sticker normal, flat on
+ * the surface. The hit lands when the spin ends. Resolve when the motion (and
+ * any destroy pops) are done.
+ */
 function animateAttacker(attacker, victimPlayer) {
   return new Promise((resolve) => {
     const token = attacker.userData.token;
-    const targets = attackTargetsFor(attacker).filter((s) => s.userData.owner === victimPlayer);
+    const targets = attackTargetsFor(attacker).filter((s) => isHittableBy(s, attacker.userData.owner));
     if (!token) {
       resolve();
       return;
@@ -3087,7 +4174,7 @@ function animateAttacker(attacker, victimPlayer) {
       if (landed) return;
       landed = true;
       for (const target of targets) {
-        if (target.userData.owner !== victimPlayer) continue;
+        if (!isHittableBy(target, attacker.userData.owner)) continue;
         flashSticker(target, PLAYER_COLORS[attacker.userData.owner], 260);
         if (target.userData.token) shakeToken(target.userData.token, 220);
         target.userData.hp -= 1;
@@ -3095,10 +4182,7 @@ function animateAttacker(attacker, victimPlayer) {
           pending.push(popDestroy(target));
         } else {
           if (target.userData.token) {
-            setTokenDamage(
-              target.userData.token,
-              target.userData.hp === 1 && shapeIsTough(target.userData.shape),
-            );
+            setTokenDamage(target.userData.token, damageStageOf(target));
           }
           spawnHitBurst(target, attacker);
         }
@@ -3204,8 +4288,10 @@ async function runAttackPhase(victimPlayer, attackerPlayer) {
   for (const attacker of queue) {
     // Skip anyone destroyed (or changed) earlier in this phase.
     if (!isLiveAttacker(attacker, attackerPlayer)) continue;
-    const targets = attackTargetsFor(attacker).filter((s) => s.userData.owner === victimPlayer);
-    // An attacker with nothing in range has no fight to show.
+    const targets = attackTargetsFor(attacker).filter((s) => isHittableBy(s, attackerPlayer));
+    // An attacker with nothing hittable in range is skipped (a Triangle with
+    // nothing to hit is skipped too: it only turns after a real attack).
+    // A Neutral in range is hittable, even if it is the only target.
     if (targets.length === 0) continue;
 
     attackLog.push({
@@ -3326,6 +4412,9 @@ function startTwist(twist) {
   const pivot = new THREE.Group();
   cubeGroup.add(pivot);
   for (const cubie of twist.cubies) pivot.attach(cubie);
+  // Hide the ranges and electric rows of the marks on this slice while it turns.
+  twistingStickers = new Set(stickers.filter((st) => twist.cubies.includes(st.parent)));
+  refreshElectric();
   activeTwist = {
     pivot,
     axis: twist.axis,
@@ -3407,7 +4496,12 @@ function finishTwist(commit) {
   }
   cubeGroup.remove(pivot);
   activeTwist = null;
+  twistingStickers = new Set();
 
+  if (!commit) {
+    // Sprang back: nothing moved, so just show the ranges and rows again.
+    refreshElectric();
+  }
   if (commit) {
     refreshStickers();
     // A completed twist spends the whole turn. Offers stay the same.
@@ -3667,7 +4761,7 @@ renderer.domElement.addEventListener("pointerup", (event) => {
   // nothing to place without a card.
   if (inputLocked || activeTwist !== null || selectedShapeId === null) return;
   // Occupied squares (or a press that only hit a cubie body) cannot be placed on.
-  if (!sticker || sticker.userData.owner !== null) return;
+  if (!sticker || isOccupied(sticker)) return;
 
   placeShape(sticker, selectedShapeId, currentPlayer, placeHeading);
   finishMove({ redeal: true });
@@ -3690,6 +4784,390 @@ renderer.domElement.addEventListener("pointerleave", () => {
   setHovered(null);
 });
 
+// --- Title, Setup and game start --------------------------------------------
+// Screens: "title" (Play / Tutorial), "setup" (the game options) and "game".
+// The cube spins behind the menu screens. The Setup choices are saved in
+// localStorage and come back next time.
+const SETUP_KEY = "tictactoe2-setup";
+const COLOR_PRESETS = [
+  ["Red", "#e8264a"],
+  ["Blue", "#1fb3d9"],
+  ["Green", "#2fbf71"],
+  ["Yellow", "#f2c21b"],
+  ["Purple", "#9b59d0"],
+  ["Orange", "#f28a1e"],
+  ["Pink", "#f06ba8"],
+  ["White", "#f2f2f2"],
+];
+const SIZE_MIN = 2;
+const SIZE_MAX = 11;
+const PLAYABLE_SIZES = [3]; // step 2 adds the others
+const OFFER_MIN = 1;
+const STYLE_IDS = ["rubik", "classic", "mono"];
+const STYLE_NAMES = { rubik: "Rubik", classic: "Classic", mono: "Monochrome" };
+const DEFAULT_SETUP = {
+  size: 3,
+  style: "rubik",
+  colors: DEFAULT_PLAYER_HEX.slice(),
+  offers: 3,
+  blocked: [],
+};
+
+function sanitizeSetup(raw) {
+  const out = { ...DEFAULT_SETUP, colors: DEFAULT_PLAYER_HEX.slice(), blocked: [] };
+  if (!raw || typeof raw !== "object") return out;
+  // Only 3 is playable until step 2; other saved sizes fall back to 3.
+  out.size = 3;
+  // The old "basic" style became "classic" (wood): migrate a saved value.
+  if (raw.style === "basic") raw.style = "classic";
+  if (STYLE_NAMES[raw.style]) out.style = raw.style;
+  const known = COLOR_PRESETS.map((c) => c[1]);
+  if (Array.isArray(raw.colors) && known.includes(raw.colors[0]) && known.includes(raw.colors[1]) && raw.colors[0] !== raw.colors[1]) {
+    out.colors = [raw.colors[0], raw.colors[1]];
+  }
+  if (Array.isArray(raw.blocked)) {
+    const blocked = raw.blocked.filter((id) => SHAPE_IDS.includes(id));
+    if (blocked.length < SHAPE_IDS.length) out.blocked = [...new Set(blocked)];
+  }
+  // "all" stays "all". A number is clamped to 1..allowed (old 1–7 values migrate this way).
+  out.offers = clampOffers(raw.offers, out.blocked);
+  return out;
+}
+
+/** How many shapes the offer row can show, given a blocked list. */
+function maxOffersFor(blocked) {
+  return Math.max(OFFER_MIN, SHAPE_IDS.length - blocked.length);
+}
+
+/**
+ * The stored offer value: a number, or the string "all". A number bigger than
+ * the current max is clamped down; "all" stays "all".
+ */
+function clampOffers(value, blocked) {
+  const max = maxOffersFor(blocked);
+  if (value === "all") return "all";
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return Math.min(3, max);
+  return Math.max(OFFER_MIN, Math.min(max, n));
+}
+
+function allowedCount() {
+  return maxOffersFor(setup.blocked);
+}
+
+function isOffersAll() {
+  return setup.offers === "all" || setup.offers === allowedCount();
+}
+
+function resolvedOffers() {
+  return setup.offers === "all" ? allowedCount() : Math.min(setup.offers, allowedCount());
+}
+
+const pageParams = new URLSearchParams(location.search);
+const testMode = pageParams.has("test");
+// In test mode the saved setup is ignored (unless ?saved) and the game starts at once
+// (unless ?menu), so scripted tests always begin from the same default game.
+const useSavedSetup = !testMode || pageParams.has("saved");
+let setup = DEFAULT_SETUP;
+if (useSavedSetup) {
+  try {
+    setup = sanitizeSetup(JSON.parse(localStorage.getItem(SETUP_KEY)));
+  } catch (error) {
+    setup = sanitizeSetup(null);
+  }
+} else {
+  setup = sanitizeSetup(null);
+}
+
+function saveSetup() {
+  if (!useSavedSetup && testMode) return;
+  try {
+    localStorage.setItem(SETUP_KEY, JSON.stringify(setup));
+  } catch (error) {
+    // Not saved; it still applies to this visit.
+  }
+}
+
+const titleScreen = document.getElementById("title-screen");
+const setupScreen = document.getElementById("setup-screen");
+const tutorialNote = document.getElementById("tutorial-note");
+const shapeListWindow = document.getElementById("shapelist-window");
+
+function showScreen(name) {
+  screen = name;
+  document.body.dataset.screen = name;
+  titleScreen.hidden = name !== "title";
+  setupScreen.hidden = name !== "setup";
+  if (name !== "game") {
+    handToken += 1; // cancels any card slide in progress
+    handMoving = false;
+    hideGhost();
+    hideUnderAttack();
+    setHovered(null);
+    handEl.replaceChildren();
+  }
+  if (name === "setup") renderSetup();
+  layoutCubeView();
+  // After the UI has laid out (title, buttons, hand, setup panel), place again.
+  requestAnimationFrame(() => layoutCubeView());
+  fadeSpaceTo(spaceTintForScreen(name));
+}
+
+/** Show the chosen colors and style on the showcase cube behind the menu. */
+function applySetupVisuals() {
+  applyPalette(setup.colors[0], setup.colors[1]);
+  // The showcase cube always stays Rubik (it ignores the chosen cube color).
+  restyleStickers(menuStickers);
+  if (screen === "setup") fadeSpaceTo(SPACE_PLAYER[0], 0);
+  else if (screen === "title") fadeSpaceTo(SPACE_NEUTRAL, 0);
+}
+
+/** Begin a fresh game with the saved Setup choices. */
+function startGame() {
+  handToken += 1; // cancels any card slide still running from an earlier game
+  cubeSize = PLAYABLE_SIZES.includes(setup.size) ? setup.size : 3;
+  offerCount = resolvedOffers();
+  blockedShapes.clear();
+  for (const id of setup.blocked) blockedShapes.add(id);
+  applyPalette(setup.colors[0], setup.colors[1]);
+  cubeStyle = CUBE_STYLES[setup.style] ? setup.style : "rubik";
+  // Hide the menu cube and build a fresh game cube at the world origin.
+  buildCube();
+  restyleStickers(stickers);
+  rebuildBelts();
+  refreshElectric();
+  currentPlayer = 0;
+  selectedShapeId = null;
+  placeHeading = 0;
+  inputLocked = false;
+  hoveredSticker = null;
+  hideGhost();
+  hideUnderAttack();
+  dealOffer();
+  updateTurnUi();
+  resetLook();
+  markInput();
+  showScreen("game");
+  handMoving = false;
+  buildHand();
+  updateHandScale();
+  layoutCubeView();
+  if (!testMode || pageParams.has("intro")) beginCubeIntro();
+}
+
+/** Back to the title: drop the game cube and bring the showcase cube back. */
+function leaveToTitle() {
+  if (inputLocked) return;
+  handToken += 1;
+  selectedShapeId = null;
+  currentPlayer = 0;
+  hoveredSticker = null;
+  hideGhost();
+  hideUnderAttack();
+  setHovered(null);
+  disposeGameCube();
+  menuCubeGroup.visible = true;
+  applySetupVisuals();
+  resetLook();
+  markInput();
+  showScreen("title");
+}
+
+document.getElementById("play-button").addEventListener("click", () => showScreen("setup"));
+document.getElementById("tutorial-button").addEventListener("click", () => {
+  tutorialNote.hidden = false;
+});
+document.getElementById("tutorial-back").addEventListener("click", () => {
+  tutorialNote.hidden = true;
+});
+document.getElementById("setup-back").addEventListener("click", () => showScreen("title"));
+document.getElementById("setup-start").addEventListener("click", () => {
+  saveSetup();
+  startGame();
+});
+
+// --- Setup controls ---
+const sizeValueEl = document.getElementById("size-value");
+const sizeMinus = document.getElementById("size-minus");
+const sizePlus = document.getElementById("size-plus");
+const styleValueEl = document.getElementById("style-value");
+const styleMinus = document.getElementById("style-minus");
+const stylePlus = document.getElementById("style-plus");
+const colorRowEls = [document.getElementById("color-p1"), document.getElementById("color-p2")];
+const offerValueEl = document.getElementById("offer-value");
+const offerMinus = document.getElementById("offer-minus");
+const offerPlus = document.getElementById("offer-plus");
+const shapeListIcons = document.getElementById("shapelist-icons");
+const setupStartButton = document.getElementById("setup-start");
+
+function setupChanged() {
+  // If shapes were blocked, clamp a too-big offer count; "All" stays "All".
+  setup.offers = clampOffers(setup.offers, setup.blocked);
+  saveSetup();
+  applySetupVisuals();
+  renderSetup();
+}
+
+function renderSetup() {
+  // Arrows stay visible but do nothing until step 2 unlocks other sizes.
+  sizeValueEl.textContent = "3";
+  sizeMinus.disabled = true;
+  sizePlus.disabled = true;
+  setupStartButton.disabled = false;
+
+  styleValueEl.textContent = STYLE_NAMES[setup.style];
+
+  for (let p = 0; p < 2; p++) {
+    colorRowEls[p].replaceChildren();
+    for (const [name, hex] of COLOR_PRESETS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "swatch";
+      b.style.setProperty("--swatch", hex);
+      b.dataset.color = hex;
+      b.setAttribute("aria-label", name);
+      b.title = name;
+      b.setAttribute("aria-pressed", String(setup.colors[p] === hex));
+      b.disabled = setup.colors[1 - p] === hex; // the two players cannot share a color
+      b.addEventListener("click", () => {
+        setup.colors[p] = hex;
+        setupChanged();
+      });
+      colorRowEls[p].appendChild(b);
+    }
+  }
+
+  const max = allowedCount();
+  offerValueEl.textContent = isOffersAll() ? "All" : String(setup.offers);
+  offerMinus.disabled = resolvedOffers() <= OFFER_MIN;
+  offerPlus.disabled = isOffersAll();
+
+  shapeListIcons.replaceChildren();
+  for (const id of SHAPE_IDS) {
+    if (setup.blocked.includes(id)) continue;
+    const icon = makeOfferedPreview(id, 0);
+    icon.className = "allowed-icon";
+    icon.title = SHAPES[id].name;
+    shapeListIcons.appendChild(icon);
+  }
+}
+
+sizeMinus.addEventListener("click", () => {});
+sizePlus.addEventListener("click", () => {});
+
+function stepStyle(dir) {
+  const i = STYLE_IDS.indexOf(setup.style);
+  setup.style = STYLE_IDS[(i + dir + STYLE_IDS.length) % STYLE_IDS.length];
+  setupChanged();
+}
+styleMinus.addEventListener("click", () => stepStyle(-1));
+stylePlus.addEventListener("click", () => stepStyle(1));
+
+offerMinus.addEventListener("click", () => {
+  const current = resolvedOffers();
+  if (current <= OFFER_MIN) return;
+  setup.offers = current - 1;
+  setupChanged();
+});
+offerPlus.addEventListener("click", () => {
+  if (isOffersAll()) return;
+  const next = resolvedOffers() + 1;
+  setup.offers = next >= allowedCount() ? "all" : next;
+  setupChanged();
+});
+
+// --- Shape list window ---
+const shapeListRows = document.getElementById("shapelist-rows");
+
+function renderShapeList() {
+  shapeListRows.replaceChildren();
+  const allowedCount = SHAPE_IDS.length - setup.blocked.length;
+  for (const id of SHAPE_IDS) {
+    const shape = SHAPES[id];
+    const blocked = setup.blocked.includes(id);
+    const row = document.createElement("div");
+    row.className = "shapelist-row" + (blocked ? " blocked" : "");
+    row.dataset.shapeId = id;
+
+    const icon = makeOfferedPreview(id, 0);
+    icon.className = "shapelist-icon";
+
+    const text = document.createElement("div");
+    text.className = "shapelist-text";
+    const nameRow = document.createElement("div");
+    nameRow.className = "shapelist-name-row";
+    const name = document.createElement("span");
+    name.className = "shapelist-name";
+    name.textContent = shape.name;
+    nameRow.append(name, tagChipRow(shape));
+    const ability = document.createElement("span");
+    ability.className = "shapelist-ability";
+    ability.textContent = shape.ability;
+    text.append(nameRow, ability);
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "shapelist-toggle" + (blocked ? " blocked" : " allowed");
+    toggle.setAttribute("aria-pressed", String(!blocked));
+    toggle.setAttribute("aria-label", blocked ? "Blocked" : "Allowed");
+    toggle.innerHTML = blocked
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    // At least one shape must stay allowed.
+    toggle.disabled = !blocked && allowedCount <= 1;
+    if (toggle.disabled) toggle.title = "At least one shape must stay allowed";
+    toggle.addEventListener("click", () => {
+      if (blocked) setup.blocked = setup.blocked.filter((b) => b !== id);
+      else if (allowedCount > 1) setup.blocked = [...setup.blocked, id];
+      setup.offers = clampOffers(setup.offers, setup.blocked);
+      saveSetup();
+      renderShapeList();
+      renderSetup();
+    });
+
+    row.append(icon, text, toggle);
+    shapeListRows.appendChild(row);
+  }
+}
+
+document.getElementById("shapelist-button").addEventListener("click", () => {
+  renderShapeList();
+  shapeListWindow.hidden = false;
+  setTagLegendOpen(false);
+});
+document.getElementById("shapelist-done").addEventListener("click", () => {
+  shapeListWindow.hidden = true;
+});
+
+// The info icon next to the Shape list title: shows what each tag means (icon,
+// name and description) in place of the list, and goes back on a second click.
+const shapeListInfo = document.getElementById("shapelist-info");
+const tagLegend = document.getElementById("taglegend");
+function setTagLegendOpen(open) {
+  tagLegend.hidden = !open;
+  shapeListRows.hidden = open;
+  shapeListInfo.setAttribute("aria-expanded", String(open));
+  hideTagTip();
+}
+buildTagLegend(tagLegend);
+shapeListInfo.addEventListener("click", () => setTagLegendOpen(tagLegend.hidden));
+
+// Windows (tutorial note, shape list, controls) close with their button, a click
+// on the dim backdrop, or Escape.
+const modalWindows = [tutorialNote, shapeListWindow, controlsWindow];
+for (const win of modalWindows) {
+  win.addEventListener("pointerdown", (event) => {
+    if (event.target === win) win.hidden = true;
+  });
+}
+document.getElementById("controls-close").addEventListener("click", () => {
+  controlsWindow.hidden = true;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  for (const win of modalWindows) win.hidden = true;
+});
+
 // --- Animation loop ---------------------------------------------------------
 const clock = new THREE.Clock();
 
@@ -3704,9 +5182,12 @@ function animate() {
   starGroup.rotation.x = time * 0.0015;
 
   updateTwist(performance.now());
+  updateCubeIntro(performance.now());
+  updateSpaceFade(performance.now());
   const acting =
     inputLocked || handMoving || activeTwist !== null || (gesture !== null && gesture.twisted) || lookDragging || lookGesture !== null;
   updateIdleSpin(dt, acting || gesture !== null, acting);
+  updateMenuCubeSpin(dt);
   updateElectricFx(time);
   updateParticles(dt);
   placeSpaceHalo();
@@ -3720,10 +5201,59 @@ animate();
 if (new URLSearchParams(location.search).has("test")) {
   window.__ttt = {
     THREE,
+    get setup() {
+      return setup;
+    },
+    get screen() {
+      return screen;
+    },
+    get cubeStyle() {
+      return cubeStyle;
+    },
+    get offerCount() {
+      return offerCount;
+    },
+    isOffersAll,
+    resolvedOffers,
+    clampOffers,
+    renderSetup,
+    get idleSpinEnabled() {
+      return idleSpinEnabled;
+    },
+    blockedShapes,
+    showScreen,
+    startGame,
+    leaveToTitle,
+    applyPalette,
+    applySetupVisuals,
+    setIdleSpin,
+    get particlesEnabled() {
+      return particlesEnabled;
+    },
+    setParticles,
+    applyViewOffset,
+    layoutCubeView,
+    playAreaRect,
+    cubeScreenRect,
+    get viewOffset() {
+      return { x: viewOffsetX, y: viewOffsetY };
+    },
+    cubeGroup,
+    menuCubeGroup,
+    menuStickers,
+    menuCubies,
+    buildMenuCube,
+    decorateMenuCube,
+    disposeGameCube,
+    buildCube,
+    lookByPixels,
+    LOOK_RAD_PER_PX,
+    dealNewOffer,
     camera,
     renderer,
     scene,
     stickers,
+    cubieMeshes,
     SHAPES,
     PLAYER_COLORS,
     PLAYER_COLOR_CSS,
@@ -3847,13 +5377,15 @@ if (new URLSearchParams(location.search).has("test")) {
       return hoveredSticker;
     },
     paintCss: { own: PLAYER_COLOR_CSS, rng: RANGE_CSS, mix: MIX_CSS, mixRng: MIX_RANGE_CSS },
+    PAINT_CSS,
+    PAINT_CSS,
     GAP,
     STICKER_SIZE,
     spaceNow,
     snapSpace(player) {
       lerpSpace(SPACE_PLAYER[player], SPACE_PLAYER[player], 0);
     },
-    paintOverlays,
+    markKeyOf,
     TAG_ICONS,
     get placeHeading() {
       return placeHeading;
@@ -3864,10 +5396,25 @@ if (new URLSearchParams(location.search).has("test")) {
     clearStickerMark,
     triangleTargets,
     triangleDirection,
-    previewOverlays,
+    previewState,
     refreshRangePaint,
     cellColorFor,
     isAttackerShape,
+    isNeutralShape,
+    isOccupied,
+    isHittableBy,
+    hasPendingAttacks,
+    tokenColorFor,
+    tokenColorCssFor,
+    NEUTRAL_COLOR_CSS,
+    shapeIsTough,
+    damageStageOf,
+    setTokenDamage,
+    SPACE_NEUTRAL,
+    get spaceNow() {
+      return spaceNow;
+    },
+    fadeSpaceTo,
     showUnderAttack(sticker, x, y) {
       updateUnderAttackLabel(sticker, { clientX: x, clientY: y });
     },
@@ -3880,7 +5427,8 @@ if (new URLSearchParams(location.search).has("test")) {
     updateGhost,
     buildHand,
     stickerAt(face, row, col) {
-      return stickers.find(
+      const list = screen === "game" ? stickers : menuStickers;
+      return list.find(
         (s) => s.userData.face === face && s.userData.row === row && s.userData.col === col,
       );
     },
@@ -3897,3 +5445,12 @@ if (new URLSearchParams(location.search).has("test")) {
   };
 }
 
+// --- Start-up ---------------------------------------------------------------
+// A normal visit opens on the title screen. With ?test the game starts at once
+// (add ?menu to open the title screen instead), so scripted tests are unchanged.
+if (testMode && !pageParams.has("menu")) {
+  startGame();
+} else {
+  showScreen("title");
+  applySetupVisuals();
+}
