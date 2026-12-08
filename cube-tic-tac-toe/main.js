@@ -71,24 +71,26 @@ const FACE_SHADE = {
 
 // Cube color styles (chosen on the Setup screen):
 //  - rubik: the muted per-face colors above.
-//  - classic: warm wooden squares (a different wood per face, with a simple
-//    procedural wood grain drawn in code).
+//  - classic: pale tan squares like the board in Tic-Tac-What?, with faint
+//    hand-drawn horizontal board lines drawn in code.
 //  - mono: every face one neutral grey, same muted feel and face shading.
 // Each sticker keeps `homeFace` (the face it started on), so its color travels
 // with twists in every style.
+// Classic: the pale tan of the Tic-Tac-What? board (#d9b78f), one tone for every
+// face; the per-face shade below keeps the three visible sides apart.
 const WOOD_COLORS = {
-  front: 0xd9a766, // oak
-  back: 0xb9753f, // cherry
-  right: 0xe3bd84, // maple
-  left: 0xa9693c, // mahogany
-  top: 0xedcb97, // pale maple
-  bottom: 0x94623a, // walnut
+  front: 0xd9b78f,
+  back: 0xd9b78f,
+  right: 0xd9b78f,
+  left: 0xd9b78f,
+  top: 0xd9b78f,
+  bottom: 0xd9b78f,
 };
 const CUBE_STYLES = {
   rubik: { home: (face) => FACE_COLORS[face], shade: FACE_SHADE },
   classic: {
     home: (face) => WOOD_COLORS[face],
-    shade: { front: 1.0, back: 0.92, right: 0.96, left: 0.9, top: 1.04, bottom: 0.88 },
+    shade: { front: 1.0, back: 0.95, right: 0.97, left: 0.94, top: 1.0, bottom: 0.92 },
     wood: true,
   },
   mono: { home: () => 0xbcbcbc, shade: FACE_SHADE },
@@ -221,19 +223,19 @@ function isHittableBy(sticker, attackerPlayer) {
 // Tag names become small icons (with a tooltip of the tag name).
 const TAG_ICONS = {
   Tough:
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 20.6S4.4 15.8 2.4 11.6C1 8.8 2.2 5.2 5.6 4.6c2-.4 3.7.7 5 2.4 1.3-1.7 3-2.8 5-2.4 3.4.6 4.6 4.2 3.2 7-2 4.2-9.6 9-9.6 9z"/></svg>',
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(1.4 -0.56)"><path fill="currentColor" d="M12 20.6S4.4 15.8 2.4 11.6C1 8.8 2.2 5.2 5.6 4.6c2-.4 3.7.7 5 2.4 1.3-1.7 3-2.8 5-2.4 3.4.6 4.6 4.2 3.2 7-2 4.2-9.6 9-9.6 9z"/></g></svg>',
   Attacker:
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="2.4" d="M3.6 3.6 15.4 15.4"/><path stroke-width="2" d="M13.4 17.6 17.6 13.4"/><path stroke-width="2.4" d="M16.6 16.6 19.4 19.4"/><path stroke-width="2.4" d="M20.4 3.6 8.6 15.4"/><path stroke-width="2" d="M10.6 17.6 6.4 13.4"/><path stroke-width="2.4" d="M7.4 16.6 4.6 19.4"/></g></svg>',
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(0 0.5)"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="2.4" d="M3.6 3.6 15.4 15.4"/><path stroke-width="2" d="M13.4 17.6 17.6 13.4"/><path stroke-width="2.4" d="M16.6 16.6 19.4 19.4"/><path stroke-width="2.4" d="M20.4 3.6 8.6 15.4"/><path stroke-width="2" d="M10.6 17.6 6.4 13.4"/><path stroke-width="2.4" d="M7.4 16.6 4.6 19.4"/></g></g></svg>',
   Rare:
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.4 14.6 9l6.8.6-5.2 4.5 1.6 6.7L12 17.2 6.2 20.8l1.6-6.7-5.2-4.5L9.4 9 12 2.4z"/></svg>',
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(0 0.4)"><path fill="currentColor" d="M12 2.4 14.6 9l6.8.6-5.2 4.5 1.6 6.7L12 17.2 6.2 20.8l1.6-6.7-5.2-4.5L9.4 9 12 2.4z"/></g></svg>',
   Neutral:
     '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6.4 6.4 17.6 17.6"/></svg>',
   Slow:
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M7 3.4h10v2.4c0 2.2-2.2 3.8-5 5.1 2.8 1.3 5 2.9 5 5.1v2.4H7v-2.4c0-2.2 2.2-3.8 5-5.1-2.8-1.3-5-2.9-5-5.1V3.4z"/></svg>',
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(0 1.1)"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M7 3.4h10v2.4c0 2.2-2.2 3.8-5 5.1 2.8 1.3 5 2.9 5 5.1v2.4H7v-2.4c0-2.2 2.2-3.8 5-5.1-2.8-1.3-5-2.9-5-5.1V3.4z"/></g></svg>',
   Rotate:
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M19.4 12a7.4 7.4 0 1 1-2.3-5.4"/><path fill="currentColor" d="M17.1 3.2 20.6 8l-5.3-.2 1.8-4.6z"/></svg>',
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(-0.1 0.22)"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M19.4 12a7.4 7.4 0 1 1-2.3-5.4"/><path fill="currentColor" d="M17.1 3.2 20.6 8l-5.3-.2 1.8-4.6z"/></g></svg>',
   Supportive:
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M18 2.2v6M15 5.2h6"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M7.8 11.2V7.6a1.3 1.3 0 0 1 2.6 0v3.6m0-.4V6.8a1.3 1.3 0 0 1 2.6 0V11m0-.2V7.8a1.3 1.3 0 0 1 2.6 0V12m0 0v-1.2a1.2 1.2 0 0 1 2.3.5V14c0 3-2.2 5.6-6.4 5.8-3.1.2-6.3-1.5-6.3-5v-5a1.4 1.4 0 0 1 2.8 0v3.4"/></svg>',
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(-1.12 1.02)"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M18 2.2v6M15 5.2h6"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M7.8 11.2V7.6a1.3 1.3 0 0 1 2.6 0v3.6m0-.4V6.8a1.3 1.3 0 0 1 2.6 0V11m0-.2V7.8a1.3 1.3 0 0 1 2.6 0V12m0 0v-1.2a1.2 1.2 0 0 1 2.3.5V14c0 3-2.2 5.6-6.4 5.8-3.1.2-6.3-1.5-6.3-5v-5a1.4 1.4 0 0 1 2.8 0v3.4"/></g></svg>',
 };
 
 /**
@@ -415,12 +417,13 @@ function makeStickerTexture(size) {
 }
 
 /**
- * A simple procedural wood grain for the Classic style: a white cell (so the
- * face's wood color tints it) with soft broad bands, wavy fine grain lines and
- * sometimes a knot, plus the same hairline black edge as the plain sticker.
- * Drawn here in code, from a fixed seed, so every run looks the same.
+ * Classic squares in the style of the Tic-Tac-What? board: a flat pale tan cell
+ * crossed by a few faint, slightly wobbly horizontal board lines (like the
+ * plank lines behind that board), plus the same hairline black edge as the
+ * plain sticker. White base, so the face color tints it. Drawn in code from a
+ * fixed seed, so every run looks the same. Our own drawing, no copied art.
  */
-function makeWoodTexture(seed, vertical) {
+function makeWoodTexture(seed) {
   const size = 256;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
@@ -439,51 +442,23 @@ function makeWoodTexture(seed, vertical) {
   ctx.clip();
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, size, size);
-  if (vertical) {
-    ctx.translate(size / 2, size / 2);
-    ctx.rotate(Math.PI / 2);
-    ctx.translate(-size / 2, -size / 2);
-  }
-  // Soft broad bands (the growth rings seen from far away).
-  for (let i = 0; i < 7; i++) {
-    const y = rnd() * size;
-    const h = 16 + rnd() * 38;
-    const g = ctx.createLinearGradient(0, y - h, 0, y + h);
-    const a = 0.1 + rnd() * 0.12;
-    g.addColorStop(0, "rgba(110,62,26,0)");
-    g.addColorStop(0.5, "rgba(110,62,26," + a.toFixed(3) + ")");
-    g.addColorStop(1, "rgba(110,62,26,0)");
-    ctx.fillStyle = g;
-    ctx.fillRect(0, y - h, size, h * 2);
-  }
-  // Fine, slightly wavy grain lines.
+  // Faint horizontal board lines, evenly spaced, a little wobbly like a pen line.
+  const lines = 5;
   ctx.lineCap = "round";
-  for (let i = 0; i < 46; i++) {
-    const y0 = rnd() * size;
-    const amp = 2 + rnd() * 5;
-    const freq = 0.012 + rnd() * 0.02;
+  for (let i = 1; i <= lines; i++) {
+    const y0 = (size * i) / (lines + 1) + (rnd() - 0.5) * 6;
+    const amp = 1.2 + rnd() * 1.6;
+    const freq = 0.004 + rnd() * 0.004;
     const phase = rnd() * Math.PI * 2;
     ctx.beginPath();
-    for (let x = -8; x <= size + 8; x += 8) {
+    for (let x = -4; x <= size + 4; x += 6) {
       const y = y0 + Math.sin(x * freq * 6.2832 + phase) * amp;
-      if (x === -8) ctx.moveTo(x, y);
+      if (x === -4) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = "rgba(92,52,20," + (0.1 + rnd() * 0.26).toFixed(3) + ")";
-    ctx.lineWidth = 0.8 + rnd() * 1.8;
+    ctx.strokeStyle = "rgba(120,92,52," + (0.16 + rnd() * 0.08).toFixed(3) + ")";
+    ctx.lineWidth = 2.2 + rnd() * 1.2;
     ctx.stroke();
-  }
-  // A knot on about half of the squares.
-  if (rnd() < 0.55) {
-    const kx = size * (0.25 + rnd() * 0.5);
-    const ky = size * (0.25 + rnd() * 0.5);
-    for (let r = 0; r < 4; r++) {
-      ctx.beginPath();
-      ctx.ellipse(kx, ky, 7 + r * 7, 4 + r * 4, 0, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(80,42,14," + (0.34 - r * 0.06).toFixed(3) + ")";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
   }
   ctx.restore();
   const texture = new THREE.CanvasTexture(canvas);
@@ -495,8 +470,7 @@ function makeWoodTexture(seed, vertical) {
   texture.needsUpdate = true;
   return texture;
 }
-// Four grain variants (two across, two up and down), shared by every Classic sticker.
-const woodTextures = [0, 1, 2, 3].map((i) => makeWoodTexture(i + 1, i % 2 === 1));
+const woodTextures = [0, 1, 2, 3].map((i) => makeWoodTexture(i + 1));
 
 /** Soft round dot, used so stars look like points of light instead of squares. */
 function makeSoftDotTexture(size) {
@@ -765,10 +739,9 @@ function lerpSpace(from, to, progress) {
   );
 }
 
-/** Title is plain black; setup and the game use the current player's tint. */
+/** Title and setup are plain black; only the game uses the current player's tint. */
 function spaceTintForScreen(name) {
-  if (name === "title") return SPACE_NEUTRAL;
-  if (name === "setup") return SPACE_PLAYER[0];
+  if (name === "title" || name === "setup") return SPACE_NEUTRAL;
   return SPACE_PLAYER[currentPlayer] || SPACE_PLAYER[0];
 }
 
@@ -1059,13 +1032,8 @@ window.addEventListener(
 
     const delta = wheelPixels(event);
     markInput();
-    // Holding a shape you can rotate (Triangle): the wheel turns it, it does
-    // not orbit the camera. Pinch (ctrl + wheel) still zooms.
-    if (!event.ctrlKey && selectedShapeId !== null && isRotatableShape(selectedShapeId)) {
-      const steps = wheelRotateSteps(event, delta.y);
-      if (steps !== 0) rotateSelectedShape(steps);
-      return;
-    }
+    // Plain scroll always looks around, even while a shape is held. A held
+    // Triangle is turned with R or the rotate button.
     if (event.ctrlKey) {
       // Pinch: fingers apart sends a negative deltaY, which zooms in.
       const dy = clampNumber(delta.y, -PINCH_MAX_PX, PINCH_MAX_PX);
@@ -1652,14 +1620,132 @@ function applyViewOffset() {
     setViewOffsetPx(off.x, off.y);
     return;
   }
-  // Title: keep the step-30 packing so the menu layout does not change.
-  const cube = cubeScreenRect();
-  const handTop = handSlotTop();
-  const gap = 20;
-  const shift = Math.max(0, Math.ceil(cube.bot - (handTop - gap)));
-  // Leave a little margin at the top so the cube stays on screen.
-  const maxShift = Math.max(0, Math.floor(cube.top - 16));
-  setViewOffsetPx(0, Math.min(shift, maxShift));
+  // Title: the spinning, tilted cube (its whole spin) sits in the middle of the
+  // free space between the bottom of the subtitle and the top of the buttons.
+  // The camera looks down from above, so the cube's outline is not centered on
+  // the projected origin; measure the spin outline and center that instead.
+  const off = offsetToCenterOrigin(titleFreeRect());
+  const env = menuSpinEnvelope();
+  if (env) {
+    const area = titleFreeRect();
+    const o = unoffsetOriginScreen();
+    const k = menuCubeGroup.scale.x; // the outline shrinks toward the origin
+    off.y += o.y + k * ((env.top + env.bot) / 2 - o.y) - (area.top + area.bottom) / 2;
+    // (Horizontal: the cube's center stays in the middle of the screen.)
+  }
+  setViewOffsetPx(off.x, off.y);
+}
+
+/**
+ * Screen rectangle that the showcase cube's outline sweeps over a full spin,
+ * measured with the un-offset camera and the cube at its normal size.
+ */
+function menuSpinEnvelope() {
+  if (!menuCubeGroup.visible || !menuCubies.length) return null;
+  const canvas = renderer.domElement.getBoundingClientRect();
+  const hadOffset = !!(camera.view && camera.view.enabled);
+  const ox0 = viewOffsetX;
+  const oy0 = viewOffsetY;
+  camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+  const savedQ = menuCubeGroup.quaternion.clone();
+  const savedScale = menuCubeGroup.scale.x;
+  menuCubeGroup.scale.setScalar(1);
+  const E = MENU_CUBE_RADIUS / Math.sqrt(3); // corners of the cubie block
+  const corners = [];
+  for (const x of [-E, E]) for (const y of [-E, E]) for (const z of [-E, E]) corners.push(new THREE.Vector3(x, y, z));
+  const env = { top: Infinity, bot: -Infinity, left: Infinity, right: -Infinity };
+  const steps = 36;
+  for (let k = 0; k < steps; k++) {
+    _menuTiltQ.setFromAxisAngle(_menuTiltAxis, MENU_TILT);
+    _menuSpinQ.setFromAxisAngle(MENU_SPIN_AXIS, (k / steps) * Math.PI * 2);
+    menuCubeGroup.quaternion.copy(_menuTiltQ).multiply(_menuSpinQ);
+    menuCubeGroup.updateWorldMatrix(true, false);
+    for (const c of corners) {
+      _viewCorner.copy(c).applyMatrix4(menuCubeGroup.matrixWorld).project(camera);
+      const sx = (_viewCorner.x * 0.5 + 0.5) * canvas.width + canvas.left;
+      const sy = (-_viewCorner.y * 0.5 + 0.5) * canvas.height + canvas.top;
+      env.top = Math.min(env.top, sy);
+      env.bot = Math.max(env.bot, sy);
+      env.left = Math.min(env.left, sx);
+      env.right = Math.max(env.right, sx);
+    }
+  }
+  menuCubeGroup.quaternion.copy(savedQ);
+  menuCubeGroup.scale.setScalar(savedScale);
+  menuCubeGroup.updateWorldMatrix(true, false);
+  if (hadOffset) setViewOffsetPx(ox0, oy0);
+  return Number.isFinite(env.top) ? env : null;
+}
+
+/**
+ * The free space on the title screen: below the subtitle, above the buttons.
+ */
+function titleFreeRect() {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const sub = document.querySelector("#title-screen .mt-sub");
+  const buttons = document.querySelector("#title-screen .menu-buttons");
+  const subBottom = sub ? sub.getBoundingClientRect().bottom : height * 0.2;
+  const buttonsTop = buttons ? buttons.getBoundingClientRect().top : height * 0.8;
+  const gap = 14;
+  return {
+    left: 16,
+    right: width - 16,
+    top: subBottom + gap,
+    bottom: Math.max(subBottom + gap + 60, buttonsTop - gap),
+  };
+}
+
+// The showcase cube's outer corners (cubies reach 1.5 from the center). Every
+// orientation of the spinning, tilted cube stays inside the sphere through them.
+const MENU_CUBE_RADIUS = Math.sqrt(3) * 1.5 * 1.01;
+
+/**
+ * Title: shrink the showcase cube (never enlarge it past its normal size) so
+ * its whole spin fits in the free space. Setup keeps the normal size.
+ */
+function fitMenuCubeForTitle() {
+  if (screen !== "title") {
+    if (menuCubeGroup.scale.x !== 1) menuCubeGroup.scale.setScalar(1);
+    return;
+  }
+  menuCubeGroup.scale.setScalar(1);
+  const area = titleFreeRect();
+  const env = menuSpinEnvelope();
+  if (!env) return;
+  // Everything is measured with the un-offset camera; the offset only shifts it.
+  const o = unoffsetOriginScreen();
+  const up = o.y - env.top;
+  const down = env.bot - o.y;
+  const left = o.x - env.left;
+  const right = env.right - o.x;
+  const availV = Math.min(o.y - area.top, area.bottom - o.y);
+  const availH = Math.min(o.x - area.left, area.right - o.x);
+  const need = Math.max(
+    up > 0 ? up / Math.max(1, availV) : 0,
+    down > 0 ? down / Math.max(1, availV) : 0,
+    left > 0 ? left / Math.max(1, availH) : 0,
+    right > 0 ? right / Math.max(1, availH) : 0,
+  );
+  if (need > 1) menuCubeGroup.scale.setScalar(Math.max(0.3, 1 / need));
+}
+
+/** Where the look target (cube origin) lands on screen without any view offset. */
+function unoffsetOriginScreen() {
+  const hadOffset = !!(camera.view && camera.view.enabled);
+  const ox0 = viewOffsetX;
+  const oy0 = viewOffsetY;
+  camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+  const canvas = renderer.domElement.getBoundingClientRect();
+  _originProj.copy(lookTarget).project(camera);
+  const out = {
+    x: (_originProj.x * 0.5 + 0.5) * canvas.width + canvas.left,
+    y: (-_originProj.y * 0.5 + 0.5) * canvas.height + canvas.top,
+  };
+  if (hadOffset) setViewOffsetPx(ox0, oy0);
+  return out;
 }
 
 /** Zoom out only if the cube does not fit in the play area, then place it. */
@@ -1670,6 +1756,8 @@ function layoutCubeView() {
     lookDistance = fitted;
     applyCameraPose();
   }
+  // After the camera distance is final, so the showcase cube's size is right.
+  fitMenuCubeForTitle();
   applyViewOffset();
   // After origin-centering, the silhouette can sit a little off the origin.
   // If it would clip the top or overlap the cards, zoom out a bit and place again.
@@ -1711,7 +1799,8 @@ function onResize() {
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(width, height);
   placeSpaceHalo();
-  applyViewOffset();
+  // Full layout (not just the offset), so the title showcase cube is re-fitted too.
+  layoutCubeView();
 }
 
 window.addEventListener("resize", onResize);
@@ -1893,7 +1982,7 @@ function paintOfferedShape(ctx, size, shapeId, fillCss, rimCss = "#141414") {
 }
 
 /** A flat 2D card icon in `player`'s color with a black outline. */
-function makeOfferedPreview(shapeId, player) {
+function makeOfferedPreview(shapeId, player, fillCss = null) {
   const size = 256;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
@@ -1901,7 +1990,7 @@ function makeOfferedPreview(shapeId, player) {
   canvas.setAttribute("aria-hidden", "true");
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, size, size);
-  paintOfferedShape(ctx, size, shapeId, tokenColorCssFor(shapeId, player), "#141414");
+  paintOfferedShape(ctx, size, shapeId, fillCss || tokenColorCssFor(shapeId, player), "#141414");
   return canvas;
 }
 
@@ -2877,6 +2966,7 @@ function setIdleSpin(on) {
 idleToggle.addEventListener("change", () => setIdleSpin(idleToggle.checked));
 setIdleSpin(idleSpinEnabled);
 
+
 const particlesToggle = document.getElementById("particles-toggle");
 function setParticles(on) {
   particlesEnabled = on;
@@ -3329,6 +3419,134 @@ function updateUnderAttackLabel(sticker, event) {
   }
 }
 
+
+// --- Square details (Settings: "Square details", off by default) -------------
+// When on, each square shows small markers for what is happening there:
+//  - under attack: a small crosshair in the color of the player whose attacker
+//    would hit it (one per attacking player).
+// There is no support mechanic in the game yet, so no "supported" marker.
+const SQUARE_DETAILS_KEY = "tictactoe2-square-details";
+let squareDetailsEnabled = false;
+try {
+  squareDetailsEnabled = localStorage.getItem(SQUARE_DETAILS_KEY) === "on";
+} catch (error) {
+  // Storage can be blocked; the default (off) is fine.
+}
+
+/** Which players have a live attacker aimed at this square (that could hit it). */
+function attackingPlayersOf(sticker) {
+  const found = [false, false];
+  const occupied = isOccupied(sticker);
+  for (const other of stickers) {
+    const attackerPlayer = other.userData.owner;
+    if (attackerPlayer !== 0 && attackerPlayer !== 1) continue;
+    if (!isLiveAttacker(other, attackerPlayer)) continue;
+    if (twistingStickers.has(other)) continue; // its range is hidden while its slice turns
+    if (occupied && !isHittableBy(sticker, attackerPlayer)) continue;
+    if (attackTargetsFor(other).includes(sticker)) found[attackerPlayer] = true;
+  }
+  return found;
+}
+
+let detailCrossTexture = null;
+function getDetailCrossTexture() {
+  if (detailCrossTexture) return detailCrossTexture;
+  const size = 96;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const c = size / 2;
+  const draw = (color, width) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(c, c, size * 0.27, 0, Math.PI * 2);
+    ctx.stroke();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      ctx.beginPath();
+      ctx.moveTo(c + dx * size * 0.2, c + dy * size * 0.2);
+      ctx.lineTo(c + dx * size * 0.44, c + dy * size * 0.44);
+      ctx.stroke();
+    }
+  };
+  draw("#141414", size * 0.17); // black cartoon outline
+  draw("#ffffff", size * 0.085); // white core, tinted by the material color
+  detailCrossTexture = new THREE.CanvasTexture(canvas);
+  detailCrossTexture.colorSpace = THREE.SRGBColorSpace;
+  detailCrossTexture.generateMipmaps = false;
+  detailCrossTexture.minFilter = THREE.LinearFilter;
+  return detailCrossTexture;
+}
+
+const DETAIL_SIZE = 0.2;
+const DETAIL_GEO = new THREE.PlaneGeometry(DETAIL_SIZE, DETAIL_SIZE);
+
+function makeDetailMarker(player) {
+  const mesh = new THREE.Mesh(
+    DETAIL_GEO,
+    new THREE.MeshBasicMaterial({
+      map: getDetailCrossTexture(),
+      color: PLAYER_COLORS[player].clone(),
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  mesh.renderOrder = 5;
+  mesh.raycast = () => {};
+  return mesh;
+}
+
+/** Update the small status markers on every square. */
+function refreshSquareDetails() {
+  for (const sticker of stickers) {
+    let group = sticker.userData.details;
+    const show =
+      squareDetailsEnabled && screen === "game" && !twistingStickers.has(sticker);
+    const players = show ? attackingPlayersOf(sticker) : [false, false];
+    const list = [0, 1].filter((p) => players[p]);
+    if (list.length === 0) {
+      if (group) group.visible = false;
+      continue;
+    }
+    if (!group) {
+      group = new THREE.Group();
+      group.name = "squareDetails";
+      group.raycast = () => {};
+      sticker.add(group);
+      sticker.userData.details = group;
+    }
+    group.visible = true;
+    // Rebuild the markers (at most two).
+    for (const child of [...group.children]) group.remove(child);
+    const half = STICKER_SIZE / 2;
+    const inset = DETAIL_SIZE * 0.62;
+    list.forEach((p, i) => {
+      const marker = makeDetailMarker(p);
+      // Top-left corner of the square; a second marker sits just below it.
+      marker.position.set(-half + inset, half - inset - i * (DETAIL_SIZE + 0.02), 0.012);
+      group.add(marker);
+    });
+  }
+}
+
+const squareDetailsToggle = document.getElementById("square-details-toggle");
+function setSquareDetails(on) {
+  squareDetailsEnabled = on;
+  if (squareDetailsToggle) squareDetailsToggle.checked = on;
+  try {
+    localStorage.setItem(SQUARE_DETAILS_KEY, on ? "on" : "off");
+  } catch (error) {
+    // Not saved; it still works for this visit.
+  }
+  refreshSquareDetails();
+}
+if (squareDetailsToggle) {
+  squareDetailsToggle.addEventListener("change", () => setSquareDetails(squareDetailsToggle.checked));
+}
+
 // --- Electric lines ---------------------------------------------------------
 // Any run of 3 or more of one player's marks in a row (wrapping on a belt)
 // gets a glow on each mark and a zig-zag bolt between neighbors. This is
@@ -3339,6 +3557,9 @@ const electricRuns = []; // { player, stickers: Sticker[], closed }
 // their attack range and any electric row they are part of. They come back,
 // recomputed for the new positions, when the turn ends.
 let twistingStickers = new Set();
+
+// Apply the saved Square details setting (after twistingStickers exists).
+setSquareDetails(squareDetailsEnabled);
 
 function ownerForElectric(sticker) {
   const owner = sticker.userData.owner;
@@ -3454,6 +3675,7 @@ function refreshElectric() {
   }
   rebuildElectricMeshes();
   refreshRangePaint();
+  refreshSquareDetails();
 }
 
 // Each bolt is three stacked tubes: a soft wide glow in the player's color,
@@ -4789,16 +5011,23 @@ renderer.domElement.addEventListener("pointerleave", () => {
 // The cube spins behind the menu screens. The Setup choices are saved in
 // localStorage and come back next time.
 const SETUP_KEY = "tictactoe2-setup";
+// Spectrum order. The defaults (Red, Blue) keep their original shades.
 const COLOR_PRESETS = [
   ["Red", "#e8264a"],
-  ["Blue", "#1fb3d9"],
-  ["Green", "#2fbf71"],
-  ["Yellow", "#f2c21b"],
-  ["Purple", "#9b59d0"],
   ["Orange", "#f28a1e"],
+  ["Yellow", "#f2c21b"],
+  ["Lime", "#9ccc2e"],
+  ["Green", "#2fbf71"],
+  ["Teal", "#14b8a6"],
+  ["Cyan", "#3fd0e8"],
+  ["Blue", "#1fb3d9"],
+  ["Indigo", "#4f5bd5"],
+  ["Purple", "#9b59d0"],
+  ["Magenta", "#d6409f"],
   ["Pink", "#f06ba8"],
-  ["White", "#f2f2f2"],
 ];
+// White was removed from the list; a saved White becomes that player's default.
+const REMOVED_COLOR_WHITE = "#f2f2f2";
 const SIZE_MIN = 2;
 const SIZE_MAX = 11;
 const PLAYABLE_SIZES = [3]; // step 2 adds the others
@@ -4822,8 +5051,24 @@ function sanitizeSetup(raw) {
   if (raw.style === "basic") raw.style = "classic";
   if (STYLE_NAMES[raw.style]) out.style = raw.style;
   const known = COLOR_PRESETS.map((c) => c[1]);
-  if (Array.isArray(raw.colors) && known.includes(raw.colors[0]) && known.includes(raw.colors[1]) && raw.colors[0] !== raw.colors[1]) {
-    out.colors = [raw.colors[0], raw.colors[1]];
+  if (Array.isArray(raw.colors)) {
+    const next = [0, 1].map((p) => {
+      const hex = raw.colors[p] === REMOVED_COLOR_WHITE ? DEFAULT_PLAYER_HEX[p] : raw.colors[p];
+      return known.includes(hex) ? hex : DEFAULT_PLAYER_HEX[p];
+    });
+    if (next[0] === next[1]) {
+      // Keep a color the player really chose; give the other player its default,
+      // or any other color if that default is the one already taken.
+      const kept = [0, 1].find((p) => raw.colors[p] !== REMOVED_COLOR_WHITE && known.includes(raw.colors[p]));
+      const other = kept === undefined ? 1 : 1 - kept;
+      if (kept === undefined) {
+        next[0] = DEFAULT_PLAYER_HEX[0];
+        next[1] = DEFAULT_PLAYER_HEX[1];
+      } else {
+        next[other] = DEFAULT_PLAYER_HEX[other] !== next[kept] ? DEFAULT_PLAYER_HEX[other] : known.find((h) => h !== next[kept]);
+      }
+    }
+    out.colors = next;
   }
   if (Array.isArray(raw.blocked)) {
     const blocked = raw.blocked.filter((id) => SHAPE_IDS.includes(id));
@@ -4918,8 +5163,7 @@ function applySetupVisuals() {
   applyPalette(setup.colors[0], setup.colors[1]);
   // The showcase cube always stays Rubik (it ignores the chosen cube color).
   restyleStickers(menuStickers);
-  if (screen === "setup") fadeSpaceTo(SPACE_PLAYER[0], 0);
-  else if (screen === "title") fadeSpaceTo(SPACE_NEUTRAL, 0);
+  if (screen === "setup" || screen === "title") fadeSpaceTo(SPACE_NEUTRAL, 0);
 }
 
 /** Begin a fresh game with the saved Setup choices. */
@@ -5045,7 +5289,7 @@ function renderSetup() {
   shapeListIcons.replaceChildren();
   for (const id of SHAPE_IDS) {
     if (setup.blocked.includes(id)) continue;
-    const icon = makeOfferedPreview(id, 0);
+    const icon = makeOfferedPreview(id, 0, NEUTRAL_COLOR_CSS);
     icon.className = "allowed-icon";
     icon.title = SHAPES[id].name;
     shapeListIcons.appendChild(icon);
@@ -5089,7 +5333,8 @@ function renderShapeList() {
     row.className = "shapelist-row" + (blocked ? " blocked" : "");
     row.dataset.shapeId = id;
 
-    const icon = makeOfferedPreview(id, 0);
+    // The Shape list shows every shape in neutral grey, not a player color.
+    const icon = makeOfferedPreview(id, 0, NEUTRAL_COLOR_CSS);
     icon.className = "shapelist-icon";
 
     const text = document.createElement("div");
