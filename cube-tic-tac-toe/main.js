@@ -3318,11 +3318,17 @@ function triangleDirection(sticker, out, heading = sticker.userData.heading || 0
 
 const TRIANGLE_RANGE = 2; // squares it attacks straight ahead
 
+/** True when two stickers sit on the same cube face (their outward normals match). */
+function sameFace(a, b) {
+  const na = stickerWorldNormal(a, new THREE.Vector3());
+  const nb = stickerWorldNormal(b, new THREE.Vector3());
+  return na.dot(nb) > 0.85;
+}
+
 /**
- * The 2 squares straight in front of a Triangle, along its facing. The line
- * wraps over cube edges like the Plus and Cross do (live neighbors, so it
- * follows twists): when it steps onto the next face the direction is carried
- * across the edge, so it keeps going straight on that face.
+ * The 2 squares straight in front of a Triangle, along its facing.
+ * Attacks stop at a cube edge: the line does not wrap onto the next face.
+ * Neighbors are live, so this still follows twists.
  */
 function triangleTargets(sticker, heading = sticker.userData.heading || 0) {
   const dir = triangleDirection(sticker, new THREE.Vector3(), heading);
@@ -3341,14 +3347,8 @@ function triangleTargets(sticker, heading = sticker.userData.heading || 0) {
           next = nb;
           break;
         }
-      } else if (nbNormal.dot(dir) > 0.85) {
-        // Over the edge: the face we are walking toward. Going straight on
-        // there means heading away from the edge, i.e. against the old normal.
-        next = nb;
-        dir.copy(normal).negate();
-        normal.copy(nbNormal);
-        break;
       }
+      // A neighbor across a cube edge is ignored, so the attack stops here.
     }
     if (!next) break;
     line.push(next);
@@ -3367,8 +3367,14 @@ function attackTargetsFor(
   shape = sticker.userData.shape,
   heading = sticker.userData.heading || 0,
 ) {
-  if (shape === "plus") return cardNeighbors.get(sticker) || [];
-  if (shape === "cross") return diagNeighbors.get(sticker) || [];
+  // Attacks stay on the attacker's own face. The neighbor maps still include
+  // squares across an edge, because electric rows use those wraps.
+  if (shape === "plus") {
+    return (cardNeighbors.get(sticker) || []).filter((nb) => sameFace(sticker, nb));
+  }
+  if (shape === "cross") {
+    return (diagNeighbors.get(sticker) || []).filter((nb) => sameFace(sticker, nb));
+  }
   if (shape === "triangle") return triangleTargets(sticker, heading);
   return [];
 }
@@ -5210,6 +5216,11 @@ function leaveToTitle() {
   hideUnderAttack();
   setHovered(null);
   disposeGameCube();
+  // Electric rows live in their own scene group, not on the game cube, so
+  // disposing the cube does not remove them. Clear them here or they stay
+  // floating on the title screen.
+  electricRuns.length = 0;
+  clearElectricMeshes();
   menuCubeGroup.visible = true;
   applySetupVisuals();
   resetLook();
