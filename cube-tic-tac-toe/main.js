@@ -173,9 +173,9 @@ const SHAPES = {
   square: {
     id: "square",
     name: "Square",
-    tags: ["Neutral", "Tough"],
-    ability: "Can survive 4 hits",
-    hp: 5,
+    tags: ["Neutral", "Supportive"],
+    ability: "Protects the shape inside it.",
+    hp: 1,
   },
 };
 
@@ -208,6 +208,18 @@ function tokenColorCssFor(shapeId, player) {
 /** A square is taken once a shape sits on it, even a Neutral with no owner. */
 function isOccupied(sticker) {
   return !!(sticker && sticker.userData.shape);
+}
+
+/**
+ * Can `shapeId` be placed on `sticker`? Normal shapes need a square with no
+ * shape on it; a square that only has a Square shield is fine, and the shape
+ * goes inside the shield. The Square shield goes on any square that does not
+ * have a shield yet, empty or with a shape (at most one shield per square).
+ */
+function canPlaceShapeOn(sticker, shapeId) {
+  if (!sticker) return false;
+  if (shapeId === "square") return !sticker.userData.shield;
+  return !isOccupied(sticker);
 }
 
 /**
@@ -520,8 +532,8 @@ function makeSpaceHaloTexture(size) {
 
 /**
  * Jagged cartoon cracks across a token, used when a Tough shape has
- * taken hits. `stage` 1..4 adds more (and thicker) cracks so a 5 HP
- * Square can show four damaged looks. Drawn in black so they read on
+ * taken hits. `stage` 1..4 adds more (and thicker) cracks. Drawn in
+ * black so they read on any player color. Drawn in black so they read on
  * any player color.
  */
 function makeCrackTexture(lineCss = "#141414", stage = 3) {
@@ -1231,6 +1243,7 @@ function clearCubeGroup(group, cubies, stickerList) {
     if (sticker.userData.token && sticker.userData.token.parent) {
       sticker.userData.token.parent.remove(sticker.userData.token);
     }
+    removeShield(sticker);
     if (sticker.material && sticker.material !== stickerMaterial) {
       sticker.material.dispose();
     }
@@ -1891,8 +1904,8 @@ function cardShapePath(ctx, shapeId, f) {
     ctx.moveTo((f / 2) * RING_INNER, 0);
     ctx.arc(0, 0, (f / 2) * RING_INNER, 0, Math.PI * 2, true);
   } else if (shapeId === "square") {
-    // A solid rounded square, same visual weight as the circle (side ≈ 0.86 of the footprint).
-    const s = f * 0.86;
+    // The Square shield: a hollow rounded-square frame, like the shield on the cube.
+    const s = f * 0.96;
     const r = s * 0.12;
     const h = s / 2;
     ctx.moveTo(-h + r, -h);
@@ -1905,6 +1918,19 @@ function cardShapePath(ctx, shapeId, f) {
     ctx.lineTo(-h, -h + r);
     ctx.quadraticCurveTo(-h, -h, -h + r, -h);
     ctx.closePath();
+    // Hollow inside (the hole goes the other way round).
+    const hi = s * 0.34;
+    const ri = s * 0.08;
+    ctx.moveTo(-hi + ri, -hi);
+    ctx.lineTo(-hi, -hi + ri);
+    ctx.lineTo(-hi, hi - ri);
+    ctx.quadraticCurveTo(-hi, hi, -hi + ri, hi);
+    ctx.lineTo(hi - ri, hi);
+    ctx.quadraticCurveTo(hi, hi, hi, hi - ri);
+    ctx.lineTo(hi, -hi + ri);
+    ctx.quadraticCurveTo(hi, -hi, hi - ri, -hi);
+    ctx.lineTo(-hi + ri, -hi);
+    ctx.quadraticCurveTo(-hi, -hi, -hi, -hi + ri);
   } else if (shapeId === "triangle") {
     // Same chunky rounded triangle as the token: width f, height 0.88 f, apex up.
     const w = f;
@@ -2634,7 +2660,7 @@ function shapeIsTough(shapeId) {
 
 /**
  * How many hits a Tough token has taken (0 = undamaged). Circle has 2 HP so
- * one hit is stage 1; Square has 5 HP so it can show stages 1..4.
+ * one hit is stage 1.
  */
 function damageStageOf(sticker) {
   if (!sticker || !shapeIsTough(sticker.userData.shape)) return 0;
@@ -2760,11 +2786,22 @@ function getGhostToken(shapeId, player) {
   return ghostTokens.get(key);
 }
 
+let ghostShield = null;
+function getGhostShield() {
+  if (!ghostShield) {
+    ghostShield = makeShieldToken(GHOST_OPACITY);
+    ghostShield.userData.kind = "ghost";
+  }
+  return ghostShield;
+}
+
 function hideGhost() {
   hidePreview();
   if (ghostToken && ghostToken.parent) ghostToken.parent.remove(ghostToken);
   if (ghostToken) ghostToken.visible = false;
   ghostToken = null;
+  if (ghostShield && ghostShield.parent) ghostShield.parent.remove(ghostShield);
+  if (ghostShield) ghostShield.visible = false;
 }
 
 /** Show the ghost on the hovered square, or hide it when it does not apply. */
@@ -2774,10 +2811,18 @@ function updateGhost() {
     selectedShapeId !== null &&
     activeTwist === null &&
     !inputLocked &&
-    sticker !== null &&
-    !isOccupied(sticker);
+    canPlaceShapeOn(sticker, selectedShapeId);
   if (!show) {
     hideGhost();
+    return;
+  }
+  if (selectedShapeId === "square") {
+    // Shield preview: a see-through frame over the shape already there.
+    if (ghostToken) hideGhost();
+    const shield = getGhostShield();
+    sticker.add(shield);
+    shield.visible = true;
+    showPreview(sticker, selectedShapeId, placeHeading);
     return;
   }
   const next = getGhostToken(selectedShapeId, currentPlayer);
@@ -2794,10 +2839,121 @@ function updateGhost() {
  * of the sticker, so if the cube (or this cubie) rotates later, the shape
  * goes with it.
  */
+// --- Square shield ---------------------------------------------------------------
+// The Square is a neutral shield placed on top of a shape that is already on
+// the cube. It is a hollow, grey rounded-square frame around the shape, a
+// little larger than the shape, so both stay clearly visible. It sits on the
+// same sticker as the shape, so it moves with it when a layer twists.
+const SHIELD_OUTER = 0.76; // outer side of the frame (sticker is about 0.81)
+const SHIELD_INNER = 0.62; // inner side: leaves a gap around the shape (about 0.54)
+const SHIELD_DEPTH = 0.1;
+
+function makeFrameShape(outer, inner, grow = 0) {
+  const shape = makeSquareShape(outer, grow);
+  if (inner - grow * 2 > 0.01) {
+    const hole = makeSquareShape(inner, -grow);
+    shape.holes.push(hole);
+  }
+  return shape;
+}
+
+const SHIELD_BODY_GEOM = makeExtrude(makeFrameShape(SHIELD_OUTER, SHIELD_INNER), SHIELD_DEPTH);
+const SHIELD_OUTLINE_GEOM = makeExtrude(
+  makeFrameShape(SHIELD_OUTER, SHIELD_INNER, SHAPE_OUTLINE),
+  OUTLINE_DEPTH,
+);
+const SHIELD_CAP_GEOM = makeCapGeometry(makeFrameShape(SHIELD_OUTER, SHIELD_INNER));
+
+function makeShieldToken(opacity = 1) {
+  const color = NEUTRAL_COLOR.clone();
+  const group = new THREE.Group();
+  group.userData = { kind: "shield", shapeId: "square", animating: false };
+
+  const outline = new THREE.Mesh(SHIELD_OUTLINE_GEOM, makeOutlineMaterial(opacity));
+  outline.position.z = OUTLINE_CENTER_Z;
+  outline.renderOrder = 1;
+  outline.name = "tokenOutline";
+  group.add(outline);
+
+  const body = new THREE.Mesh(SHIELD_BODY_GEOM, [makeFacesMaterial(), makeSideMaterial(color, opacity)]);
+  body.name = "tokenBody";
+  body.renderOrder = 2;
+  group.add(body);
+
+  const cap = new THREE.Mesh(SHIELD_CAP_GEOM, makeTopMaterial(color, opacity));
+  cap.position.z = SHIELD_DEPTH / 2 + CAP_LIFT;
+  cap.name = "tokenCap";
+  cap.renderOrder = 3;
+  group.add(cap);
+
+  group.position.z = SHAPE_LIFT + SHIELD_DEPTH / 2;
+  group.traverse((child) => {
+    child.raycast = () => {};
+  });
+  return group;
+}
+
+/** Put a Square shield on `sticker` (empty, or with a shape). Owner and shape stay as they are. */
+function placeShield(sticker, stamp = true) {
+  markInput();
+  if (sticker.userData.shield) removeShield(sticker);
+  const shield = makeShieldToken();
+  sticker.add(shield);
+  sticker.userData.shield = shield;
+  if (stamp) stampToken(sticker, shield);
+}
+
+/** Take the shield mesh off a sticker (no animation). */
+function removeShield(sticker) {
+  const shield = sticker.userData.shield;
+  if (shield && shield.parent) shield.parent.remove(shield);
+  sticker.userData.shield = null;
+}
+
+/**
+ * A hit lands on a shielded shape: the shield takes the whole hit and breaks,
+ * with neutral debris, while the shape inside takes no damage.
+ */
+function breakShield(sticker) {
+  const shield = sticker.userData.shield;
+  sticker.userData.shield = null; // the next hit in this phase reaches the shape
+  if (!shield) return Promise.resolve();
+  if (particlesEnabled) {
+    stickerWorldPos(sticker, _partOrigin);
+    stickerWorldNormal(sticker, _partNormal);
+    spawnFlash(_partOrigin, _partNormal);
+    spawnBurst(_partOrigin, _partNormal, NEUTRAL_COLOR.clone(), {
+      count: 18,
+      speed: 2.6,
+      gravity: 6,
+      life: 0.65,
+      size: 0.15,
+    });
+    spawnDebris(_partOrigin, _partNormal, NEUTRAL_COLOR.clone());
+  }
+  return new Promise((resolve) => {
+    shield.userData.animating = true;
+    const start = performance.now();
+    const duration = 260;
+    function frame(now) {
+      const u = Math.min(1, (now - start) / duration);
+      const e = 1 - (1 - u) * (1 - u);
+      shield.scale.setScalar(1 + 0.35 * e); // the frame pops outward as it breaks
+      setTokenOpacity(shield, Math.max(0, 1 - u * u));
+      if (u < 1) requestAnimationFrame(frame);
+      else {
+        if (shield.parent) shield.parent.remove(shield);
+        resolve();
+      }
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
 let placeCounter = 0; // grows with every placement; lower = survived longer
 let placeHeading = 0; // which way a Rotate shape (Triangle) will face when placed
 
-function placeShape(sticker, shapeId, player, heading = 0) {
+function placeShape(sticker, shapeId, player, heading = 0, stamp = true) {
   markInput();
   // Neutral shapes belong to no player once placed: the placer just puts
   // it down. Both sides can attack it. It still blocks the square.
@@ -2815,7 +2971,96 @@ function placeShape(sticker, shapeId, player, heading = 0) {
   sticker.add(token);
   sticker.userData.token = token;
   setTokenDamage(token, damageStageOf(sticker));
+  if (stamp) stampToken(sticker, token);
   refreshElectric();
+}
+
+// --- Place stamp ---------------------------------------------------------------
+// A new token drops onto its square like a rubber stamp: it starts a little
+// above and bigger, falls with an ease-in (slow start, speeding up), squashes
+// gently on impact, gives a small soft bounce, and settles.
+// It only touches the token's z position and scale, so it ends exactly at the
+// normal rest values. It takes STAMP_MS; after a player places, the attack
+// phase and the turn change wait for it to finish plus STAMP_BEAT_MS.
+const STAMP_MS = 550;
+const STAMP_HEIGHT = 0.5; // how far above its rest spot the token starts
+const STAMP_START_SCALE = 1.25;
+const STAMP_FALL = 0.55; // the first 55% of the time (about 300 ms) is the fall
+const STAMP_SQUASH_XY = 0.14; // how much wider the token gets at full squash
+const STAMP_SQUASH_Z = 0.35; // how much flatter it gets at full squash
+const STAMP_BEAT_MS = 100; // small pause after the stamp before anything else
+
+let stampEndsAt = 0; // performance.now() time when the latest stamp finishes
+
+/**
+ * Squash amount after impact, s = 0..1 through the squash-and-settle part:
+ * 0 at impact, up to about 0.67 (full squash), back through 0, a small
+ * negative bounce (about -0.15), and back to 0 at the end. Smooth everywhere.
+ */
+function stampSquash(s) {
+  return Math.sin(2 * Math.PI * s) * Math.pow(1 - s, 1.6);
+}
+
+function stampToken(sticker, token) {
+  const restZ = token.position.z;
+  const start = performance.now();
+  stampEndsAt = start + STAMP_MS;
+  let puffed = false;
+  // Show the starting pose right away, so there is no one-frame flash at rest.
+  token.position.z = restZ + STAMP_HEIGHT;
+  token.scale.setScalar(STAMP_START_SCALE);
+
+  function frame(now) {
+    // Stop if the token is gone (destroyed, or the game was left).
+    if ((sticker.userData.token !== token && sticker.userData.shield !== token) || !token.parent) return;
+    const u = Math.min(1, (now - start) / STAMP_MS);
+    if (u >= 1) {
+      token.position.z = restZ;
+      token.scale.set(1, 1, 1);
+      return;
+    }
+    if (u < STAMP_FALL) {
+      // Falling: ease-in (cubic), so it starts gently and speeds up toward the square.
+      const k = u / STAMP_FALL;
+      const left = 1 - k * k * k;
+      token.position.z = restZ + STAMP_HEIGHT * left;
+      token.scale.setScalar(1 + (STAMP_START_SCALE - 1) * left);
+    } else {
+      if (!puffed) {
+        puffed = true;
+        spawnStampPuff(sticker);
+      }
+      // Impact: gently wider and flatter, a small soft bounce, then rest.
+      const s = (u - STAMP_FALL) / (1 - STAMP_FALL);
+      const q = stampSquash(s);
+      token.position.z = restZ;
+      token.scale.set(1 + STAMP_SQUASH_XY * q, 1 + STAMP_SQUASH_XY * q, 1 - STAMP_SQUASH_Z * q);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+/**
+ * Milliseconds still to wait after a placement before the attack phase or the
+ * turn change may start: the rest of the stamp plus a small beat.
+ */
+function stampWaitLeft() {
+  return Math.max(0, stampEndsAt + STAMP_BEAT_MS - performance.now());
+}
+
+/** A tiny dust puff where the stamp lands (follows the Particle setting). */
+function spawnStampPuff(sticker) {
+  if (!particlesEnabled) return;
+  stickerWorldPos(sticker, _partOrigin);
+  stickerWorldNormal(sticker, _partNormal);
+  spawnBurst(_partOrigin, _partNormal, new THREE.Color(0xfff7e8), {
+    count: 6,
+    speed: 0.7,
+    gravity: 0,
+    life: 0.3,
+    size: 0.06,
+  });
 }
 
 function clearStickerMark(sticker) {
@@ -2828,6 +3073,7 @@ function clearStickerMark(sticker) {
   sticker.userData.hp = 0;
   sticker.userData.placedAt = 0;
   sticker.userData.heading = 0;
+  removeShield(sticker);
   paintSticker(sticker, hoveredSticker === sticker);
 }
 
@@ -2841,11 +3087,15 @@ function endTurn(options = {}) {
   return renderHand({ from: fromPlayer, to: currentPlayer });
 }
 
-/** Is there at least one live Plus/Cross of `attackerPlayer` with a victim in range? */
-function hasPendingAttacks(victimPlayer, attackerPlayer) {
+/**
+ * Is there at least one live attacker of `attackerPlayer` with a victim in range?
+ * Pass `only` (a Set of stickers) to look at just those attackers.
+ */
+function hasPendingAttacks(victimPlayer, attackerPlayer, only = null) {
   rebuildBelts();
   return stickers.some(
     (s) =>
+      (only === null || only.has(s)) &&
       isLiveAttacker(s, attackerPlayer) &&
       attackTargetsFor(s).some((target) => isHittableBy(target, attackerPlayer)),
   );
@@ -2876,7 +3126,101 @@ async function hideOffersForAttack() {
 /**
  * After a place or a finished twist: the opponent's Plus and Cross attack
  * the player who just moved, then the turn and the space tint swap.
+ * After a twist, `options.twistStrikers` is the set of stickers on the turned
+ * slice: the mover's own attackers standing there strike first.
  */
+/**
+ * Right after the player places a shape, while the stamp is still playing:
+ * the turn look passes to the next player. The placed shape's cancel button
+ * (or any offer cards) slides down and the backdrop fades from the mover's
+ * color to the next player's color. The next player's offers are not built
+ * yet; they slide in after the stamp (and any attacks) are done.
+ * `currentPlayer` itself does not change here, so the attack phase still
+ * knows who moved.
+ */
+function handOverTurnLook() {
+  const token = ++handToken; // cancels any slide still in progress
+  const stillThis = () => token === handToken;
+  selectedShapeId = null;
+  handMoving = true;
+  const fromTint = snapshotSpace();
+  const nextTint = SPACE_PLAYER[1 - currentPlayer];
+  const toNext = (p) => lerpSpace(fromTint, nextTint, p);
+  document.documentElement.style.setProperty("--player-color", PLAYER_COLOR_CSS[1 - currentPlayer]);
+  const items = [...handEl.children];
+  let slide;
+  if (items.length === 0) {
+    slide = runSharedClock(OFFER_HIDE_MS, easeInCss, toNext, stillThis);
+  } else {
+    const distance = (items[0].offsetHeight || 176) + 40;
+    for (const item of items) item.style.pointerEvents = "none";
+    slide = runSharedClock(
+      OFFER_HIDE_MS,
+      easeInCss,
+      (p) => {
+        for (const item of items) item.style.transform = "translateY(" + p * distance + "px)";
+        toNext(p);
+      },
+      stillThis,
+    );
+  }
+  slide.then(() => {
+    if (!stillThis()) return;
+    handEl.replaceChildren();
+    handMoving = false;
+  });
+}
+
+/**
+ * After the player places a shape: the turn look goes to the next player
+ * right away, then input is held while the stamp plays (plus a small beat),
+ * then the usual attack phase / turn change runs. That turn change builds the
+ * next player's offers and slides them in, so they are fully shown only after
+ * the stamp has landed.
+ */
+async function finishPlace() {
+  inputLocked = true;
+  handOverTurnLook();
+  await delay(stampWaitLeft());
+  inputLocked = false;
+  finishMove({ redeal: true });
+}
+
+/** A live Triangle of `player` (optionally only on `only`) with nothing hittable in range. */
+function isIdleTriangle(sticker, player, only = null) {
+  return (
+    (only === null || only.has(sticker)) &&
+    isLiveAttacker(sticker, player) &&
+    sticker.userData.shape === "triangle" &&
+    !attackTargetsFor(sticker).some((target) => isHittableBy(target, player))
+  );
+}
+
+/**
+ * The Triangles that get a turn when no attacks happen after a move:
+ * the opponent's Triangles (their attack phase would run after the mover's
+ * move), plus, after a twist, the mover's Triangles on the turned slice.
+ */
+function idleTrianglesToTurn(victim, attacker, strikers) {
+  rebuildBelts();
+  const list = stickers.filter((s) => isIdleTriangle(s, attacker));
+  if (strikers !== null) list.push(...stickers.filter((s) => isIdleTriangle(s, victim, strikers)));
+  return list;
+}
+
+/** Turn each of `player`'s idle Triangles (optionally only on `only`), one at a time. */
+async function turnIdleTriangles(player, only = null) {
+  rebuildBelts();
+  const list = stickers
+    .filter((s) => isIdleTriangle(s, player, only))
+    .sort((a, b) => a.userData.placedAt - b.userData.placedAt);
+  for (const tri of list) {
+    if (!isIdleTriangle(tri, player, only)) continue;
+    await turnTriangle(tri, tri.userData.token);
+    await delay(ATTACK_PAUSE_MS);
+  }
+}
+
 async function finishMove(options = {}) {
   if (inputLocked) return;
   inputLocked = true;
@@ -2884,16 +3228,28 @@ async function finishMove(options = {}) {
   hideUnderAttack();
   const victim = currentPlayer;
   const attacker = 1 - currentPlayer;
-  if (!hasPendingAttacks(victim, attacker)) {
-    // No attacks: the turn changes right away.
+  const strikers = options.twistStrikers || null;
+  const hasStrike = strikers !== null && hasPendingAttacks(attacker, victim, strikers);
+  if (!hasStrike && !hasPendingAttacks(victim, attacker)) {
+    // No attacks: the turn changes right away. Triangles that would have had
+    // their turn in an attack phase still turn 90 degrees, smoothly, while
+    // the turn changes (no black attack backdrop, no extra wait).
+    const idleTurns = idleTrianglesToTurn(victim, attacker, strikers);
     inputLocked = false;
     endTurn({ redeal: options.redeal === true });
+    for (const tri of idleTurns) turnTriangle(tri, tri.userData.token);
     return;
   }
   // Attacks: the offers stay hidden for the whole phase and slide back up
   // (with the next player's tint) once every attack is done. Input stays
   // locked until they are back.
   await hideOffersForAttack();
+  // (a) The mover's moved attackers strike first (twist strike), then
+  // (b) the opponent's attackers strike the mover as usual.
+  // If the twist moved attackers but none of them can hit, the twist-strike
+  // part is skipped, yet the mover's Triangles on the turned slice still turn.
+  if (hasStrike) await runAttackPhase(attacker, victim, strikers);
+  else if (strikers !== null) await turnIdleTriangles(victim, strikers);
   await runAttackPhase(victim, attacker);
   await endTurn({ redeal: options.redeal === true });
   inputLocked = false;
@@ -3079,7 +3435,7 @@ function setHovered(sticker, event) {
     if (hoveredSticker) paintSticker(hoveredSticker, true);
     updateGhost();
   }
-  const canPlace = hoveredSticker && !isOccupied(hoveredSticker) && selectedShapeId !== null;
+  const canPlace = selectedShapeId !== null && canPlaceShapeOn(hoveredSticker, selectedShapeId);
   renderer.domElement.style.cursor = canPlace ? "pointer" : "default";
   updateUnderAttackLabel(sticker, event);
 }
@@ -3408,7 +3764,8 @@ function hideUnderAttack() {
 }
 
 function updateUnderAttackLabel(sticker, event) {
-  if (!sticker || inputLocked || activeTwist !== null) {
+  // The label is part of "Square details": it only shows when that setting is on.
+  if (!squareDetailsEnabled || !sticker || inputLocked || activeTwist !== null) {
     hideUnderAttack();
     return;
   }
@@ -3541,6 +3898,7 @@ function refreshSquareDetails() {
 const squareDetailsToggle = document.getElementById("square-details-toggle");
 function setSquareDetails(on) {
   squareDetailsEnabled = on;
+  if (!on) hideUnderAttack(); // switching off while the label shows hides it right away
   if (squareDetailsToggle) squareDetailsToggle.checked = on;
   try {
     localStorage.setItem(SQUARE_DETAILS_KEY, on ? "on" : "off");
@@ -4231,6 +4589,112 @@ function spawnDestroyBurst(sticker) {
     life: 0.75,
     size: 0.17,
   });
+  spawnDebris(_partOrigin, _partNormal, color);
+}
+
+// --- Destroy debris (small tumbling chunks, pooled) ---------------------------
+// When a shape is destroyed, a few little 3D chunks in its color drift slowly
+// outward, tumbling, then fade away. A few tiny bits linger a bit longer.
+// The chunks live in a pool made once (like the particles), so nothing is
+// created or thrown away during play. They run on their own clock inside
+// updateDebris, so the attack phase never waits for them.
+const DEBRIS_POOL_SIZE = 60;
+const DEBRIS_DRAG = 2.2; // how fast the chunks slow down (per second)
+const debrisGroup = new THREE.Group();
+scene.add(debrisGroup);
+const debrisPool = [];
+const _debrisGeoms = [new THREE.TetrahedronGeometry(1), new THREE.BoxGeometry(1.2, 0.8, 0.6)];
+
+function initDebrisPool() {
+  for (let i = 0; i < DEBRIS_POOL_SIZE; i++) {
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthWrite: false, toneMapped: false });
+    const mesh = new THREE.Mesh(_debrisGeoms[i % _debrisGeoms.length], mat);
+    mesh.visible = false;
+    mesh.raycast = () => {};
+    mesh.renderOrder = 4;
+    debrisGroup.add(mesh);
+    debrisPool.push({
+      mesh,
+      active: false,
+      vel: new THREE.Vector3(),
+      spin: new THREE.Vector3(),
+      drag: DEBRIS_DRAG,
+      life: 0,
+      maxLife: 1,
+      baseScale: 0.1,
+    });
+  }
+}
+initDebrisPool();
+
+/** Hide every chunk at once (new game, or back to the title). */
+function clearDebris() {
+  for (const d of debrisPool) {
+    d.active = false;
+    d.mesh.visible = false;
+  }
+}
+
+/**
+ * Chunks of a destroyed shape at `origin`, drifting out along and off the
+ * face (`normal`) in `color`. Big chunks are ~1 to 1.5 s; tiny bits last longer
+ * and barely move.
+ */
+function spawnDebris(origin, normal, color) {
+  _partNormal.copy(normal).normalize();
+  _partTangent.set(1, 0, 0);
+  if (Math.abs(_partNormal.dot(_partTangent)) > 0.8) _partTangent.set(0, 0, 1);
+  _partTangent.cross(_partNormal).normalize();
+  _partBitangent.crossVectors(_partNormal, _partTangent).normalize();
+
+  const chunks = 10;
+  const bits = 5;
+  for (let i = 0; i < chunks + bits; i++) {
+    const d = debrisPool.find((item) => !item.active);
+    if (!d) return;
+    const tiny = i >= chunks;
+    const angle = Math.random() * Math.PI * 2;
+    const out = tiny ? 0.1 + Math.random() * 0.25 : 0.4 + Math.random() * 0.6;
+    const lift = tiny ? 0.05 + Math.random() * 0.15 : 0.15 + Math.random() * 0.45;
+    d.vel
+      .copy(_partTangent)
+      .multiplyScalar(Math.cos(angle) * out)
+      .addScaledVector(_partBitangent, Math.sin(angle) * out)
+      .addScaledVector(_partNormal, lift);
+    d.drag = tiny ? DEBRIS_DRAG * 1.5 : DEBRIS_DRAG;
+    d.maxLife = tiny ? 1.5 + Math.random() * 0.4 : 1 + Math.random() * 0.5;
+    d.life = d.maxLife;
+    d.baseScale = tiny ? 0.03 + Math.random() * 0.02 : 0.07 + Math.random() * 0.06;
+    d.spin.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(tiny ? 6 : 9);
+    d.mesh.position.copy(origin).addScaledVector(_partNormal, 0.1);
+    d.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    d.mesh.scale.setScalar(d.baseScale);
+    // Mostly the shape's color; some a little darker.
+    d.mesh.material.color.copy(color).multiplyScalar(Math.random() < 0.35 ? 0.7 : 1);
+    d.mesh.material.opacity = 1;
+    d.mesh.visible = true;
+    d.active = true;
+  }
+}
+
+function updateDebris(dt) {
+  for (const d of debrisPool) {
+    if (!d.active) continue;
+    d.life -= dt;
+    if (d.life <= 0) {
+      d.active = false;
+      d.mesh.visible = false;
+      continue;
+    }
+    d.vel.multiplyScalar(Math.exp(-d.drag * dt)); // gentle slowdown
+    d.mesh.position.addScaledVector(d.vel, dt);
+    d.mesh.rotation.x += d.spin.x * dt;
+    d.mesh.rotation.y += d.spin.y * dt;
+    d.mesh.rotation.z += d.spin.z * dt;
+    const u = d.life / d.maxLife;
+    d.mesh.material.opacity = Math.min(1, u / 0.5); // solid at first, fades over the last half
+    d.mesh.scale.setScalar(d.baseScale * (0.6 + 0.4 * u));
+  }
 }
 
 function updateParticles(dt) {
@@ -4405,6 +4869,12 @@ function animateAttacker(attacker, victimPlayer) {
         if (!isHittableBy(target, attacker.userData.owner)) continue;
         flashSticker(target, PLAYER_COLORS[attacker.userData.owner], 260);
         if (target.userData.token) shakeToken(target.userData.token, 220);
+        if (target.userData.shield) {
+          // A Square shield takes the whole hit and breaks; the shape inside is unharmed.
+          shakeToken(target.userData.shield, 220);
+          pending.push(breakShield(target));
+          continue;
+        }
         target.userData.hp -= 1;
         if (target.userData.hp <= 0) {
           pending.push(popDestroy(target));
@@ -4503,10 +4973,12 @@ function isLiveAttacker(sticker, player) {
  * next one. The camera stays where the player has it. Placing and twisting
  * are blocked for the whole phase (inputLocked).
  */
-async function runAttackPhase(victimPlayer, attackerPlayer) {
+async function runAttackPhase(victimPlayer, attackerPlayer, only = null) {
   rebuildBelts();
+  // `only` (a Set of stickers) limits the phase to those attackers: used for
+  // the twist strike of the attackers on the turned slice.
   const queue = stickers
-    .filter((s) => isLiveAttacker(s, attackerPlayer))
+    .filter((s) => (only === null || only.has(s)) && isLiveAttacker(s, attackerPlayer))
     .sort((a, b) => a.userData.placedAt - b.userData.placedAt);
   if (queue.length === 0) {
     refreshElectric();
@@ -4517,10 +4989,16 @@ async function runAttackPhase(victimPlayer, attackerPlayer) {
     // Skip anyone destroyed (or changed) earlier in this phase.
     if (!isLiveAttacker(attacker, attackerPlayer)) continue;
     const targets = attackTargetsFor(attacker).filter((s) => isHittableBy(s, attackerPlayer));
-    // An attacker with nothing hittable in range is skipped (a Triangle with
-    // nothing to hit is skipped too: it only turns after a real attack).
+    // An attacker with nothing hittable in range is skipped.
     // A Neutral in range is hittable, even if it is the only target.
-    if (targets.length === 0) continue;
+    if (targets.length === 0) {
+      // A Triangle still turns 90 degrees even when it hits nothing.
+      if (attacker.userData.shape === "triangle" && attacker.userData.token) {
+        await turnTriangle(attacker, attacker.userData.token);
+        await delay(ATTACK_PAUSE_MS);
+      }
+      continue;
+    }
 
     attackLog.push({
       placedAt: attacker.userData.placedAt,
@@ -4710,6 +5188,8 @@ function snapQuaternion(quaternion) {
  */
 function finishTwist(commit) {
   const { pivot, axis, cubies, settle } = activeTwist;
+  // The marks on the turned slice (used for the twist strike).
+  const turnedStickers = new Set(stickers.filter((st) => cubies.includes(st.parent)));
   // Land on exactly +-90 degrees (or exactly 0 after a spring-back).
   pivot.quaternion.setFromAxisAngle(axis, settle.to);
   pivot.updateMatrixWorld(true);
@@ -4733,7 +5213,8 @@ function finishTwist(commit) {
   if (commit) {
     refreshStickers();
     // A completed twist spends the whole turn. Offers stay the same.
-    finishMove({ redeal: false });
+    // The mover's attackers on the turned slice strike right away.
+    finishMove({ redeal: false, twistStrikers: turnedStickers });
   }
 }
 
@@ -4988,11 +5469,14 @@ renderer.domElement.addEventListener("pointerup", (event) => {
   // No input while a layer is turning or an attack is playing, and
   // nothing to place without a card.
   if (inputLocked || activeTwist !== null || selectedShapeId === null) return;
-  // Occupied squares (or a press that only hit a cubie body) cannot be placed on.
-  if (!sticker || isOccupied(sticker)) return;
+  // Normal shapes need a square without a shape (an empty shield is fine);
+  // the Square shield needs a square without a shield. A press that only hit
+  // a cubie body cannot place anything.
+  if (!canPlaceShapeOn(sticker, selectedShapeId)) return;
 
-  placeShape(sticker, selectedShapeId, currentPlayer, placeHeading);
-  finishMove({ redeal: true });
+  if (selectedShapeId === "square") placeShield(sticker);
+  else placeShape(sticker, selectedShapeId, currentPlayer, placeHeading);
+  finishPlace();
 });
 
 renderer.domElement.addEventListener("pointercancel", (event) => {
@@ -5193,6 +5677,7 @@ function startGame() {
   hoveredSticker = null;
   hideGhost();
   hideUnderAttack();
+  clearDebris();
   dealOffer();
   updateTurnUi();
   resetLook();
@@ -5215,6 +5700,7 @@ function leaveToTitle() {
   hideGhost();
   hideUnderAttack();
   setHovered(null);
+  clearDebris();
   disposeGameCube();
   // Electric rows live in their own scene group, not on the game cube, so
   // disposing the cube does not remove them. Clear them here or they stay
@@ -5446,6 +5932,7 @@ function animate() {
   updateMenuCubeSpin(dt);
   updateElectricFx(time);
   updateParticles(dt);
+  updateDebris(dt);
   placeSpaceHalo();
   renderer.render(scene, camera);
 }
@@ -5545,6 +6032,17 @@ if (new URLSearchParams(location.search).has("test")) {
     renderHand,
     placeShape,
     finishMove,
+    // Test helper: turn the layer at `layer` (-1, 0, 1) around axis "x", "y" or "z"
+    // by +90 (direction 1) or -90 degrees, the same way a committed drag does.
+    commitTwist(axisName, layer, direction = 1, angle = Math.PI / 2) {
+      const index = "xyz".indexOf(axisName);
+      const axis = new THREE.Vector3();
+      axis.setComponent(index, 1);
+      const cubies = cubieMeshes.filter((c) => Math.round(c.position.getComponent(index) / SPACING) === layer);
+      startTwist({ axis, cubies, screenDir: new THREE.Vector2(1, 0), radPerPx: 1 });
+      setTwistAngle(direction * angle);
+      releaseTwist();
+    },
     endTurn,
     rebuildBelts,
     refreshElectric,
@@ -5611,6 +6109,9 @@ if (new URLSearchParams(location.search).has("test")) {
       return particlePool
         .filter((part) => part.active)
         .map((part) => ({ pos: part.mesh.position.toArray(), vel: part.vel.toArray(), flash: part.gravity === 0 }));
+    },
+    activeDebris() {
+      return debrisPool.filter((d) => d.active).length;
     },
     activeParticles() {
       let n = 0;
