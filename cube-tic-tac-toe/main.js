@@ -227,6 +227,8 @@ function canPlaceShapeOn(sticker, shapeId) {
  * Other shapes are only hit by the opponent.
  */
 function isHittableBy(sticker, attackerPlayer) {
+  // An empty Square shield (no shape inside) is neutral, so any attacker can hit it.
+  if (sticker && !isOccupied(sticker) && sticker.userData.shield) return true;
   if (!isOccupied(sticker) || sticker.userData.hp <= 0) return false;
   if (isNeutralShape(sticker.userData.shape)) return true;
   return sticker.userData.owner === 1 - attackerPlayer;
