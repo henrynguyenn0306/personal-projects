@@ -4,6 +4,7 @@
 // The cube is unlit: colors are painted on, not lit.
 
 import * as THREE from "three";
+import { decodeKnightMesh, KNIGHT_EYES } from "./knight-mesh.js";
 
 // --- Sizes (world units) ----------------------------------------------------
 const CUBIE_SIZE = 1;
@@ -37,6 +38,9 @@ const PLAYER_RIM_COLORS = [BODY_COLOR, BODY_COLOR];
 // instead of the player color, so they stand out on red, blue, and Monochrome.
 const NEUTRAL_COLOR_CSS = "#8a8a8a";
 const NEUTRAL_COLOR = new THREE.Color(0x8a8a8a);
+// The Bomb is Neutral too, but dark steel / charcoal so it reads as a bomb.
+const BOMB_COLOR = new THREE.Color(0x4a4e59);
+const BOMB_COLOR_CSS = "#4a4e59";
 // Where both players' paint overlaps: the average of red and blue (purple).
 // Mixed in plain sRGB (the hex values as you see them), not in linear light.
 function mixCss(cssA, cssB, t) {
@@ -137,7 +141,11 @@ const SHAPE_OUTLINE = 0.026; // black cartoon outline thickness
 
 let offerCount = 3; // offer cards per turn (Setup: 1 to the number of allowed shapes)
 const blockedShapes = new Set(); // shapes the Shape list has blocked
-const SHAPE_IDS = ["circle", "plus", "cross", "triangle", "square"];
+const SHAPE_IDS = ["circle", "plus", "cross", "triangle", "square", "horse", "bomb"];
+
+// How likely a shape is to be dealt compared with a normal one. Shapes with the
+// Rare tag are dealt less often.
+const RARE_DEAL_WEIGHT = 0.4;
 
 // Every shape in the game is described here. To add a new shape later, put
 // its info in SHAPES — the card row builds itself from the offered set.
@@ -177,7 +185,92 @@ const SHAPES = {
     ability: "Protects the shape inside it.",
     hp: 1,
   },
+  horse: {
+    id: "horse",
+    name: "Horse",
+    tags: ["Rare"],
+    ability: "Can use your turn to jump in an L shape, or onto a 1-HP opponent shape to destroy it",
+    hp: 1,
+  },
+  bomb: {
+    id: "bomb",
+    name: "Bomb",
+    tags: ["Neutral"],
+    ability:
+      "Click on it to arm and explode on your next turn, destroying all adjacent shapes. But only destroy on 4 cardinal squares when got attacked",
+    hp: 1,
+  },
 };
+
+/** How likely `shapeId` is to be dealt: Rare shapes are less likely than normal ones. */
+function dealWeightOf(shapeId) {
+  return (SHAPES[shapeId]?.tags || []).includes("Rare") ? RARE_DEAL_WEIGHT : 1;
+}
+
+// --- Horse: a chess Knight --------------------------------------------------------
+// Side profile of the Knight, facing LEFT (-x), y up. The x range is about
+// -0.57..0.32 and the y range 0..1.13. Each point is [x, y, sharp]: a sharp
+// point is a real corner (ear tips, nose, chin); the others are smoothed with
+// a Catmull-Rom curve. The flat card icon and the 3D Horse both use this.
+const KNIGHT_CTRL = [
+  [-0.3, 0.0, 1], // front bottom corner
+  [0.32, 0.0, 1], // back bottom corner
+  [0.31, 0.14, 0],
+  [0.27, 0.34, 0],
+  [0.24, 0.54, 0],
+  [0.2, 0.72, 0],
+  [0.12, 0.87, 0], // back of the neck rising to the head (the mane side)
+  [0.07, 0.95, 1], // back ear base
+  [0.1, 1.06, 0],
+  [0.09, 1.11, 0], // back ear tip (rounded)
+  [0.05, 1.09, 0],
+  [-0.01, 1.0, 1], // between the ears
+  [-0.05, 1.08, 0],
+  [-0.09, 1.11, 0], // front ear tip (rounded)
+  [-0.12, 1.05, 0],
+  [-0.15, 0.96, 1], // front ear base
+  [-0.26, 0.9, 0], // forehead
+  [-0.37, 0.8, 0], // bridge of the nose
+  [-0.5, 0.66, 0],
+  [-0.57, 0.58, 1], // nose tip
+  [-0.55, 0.49, 0], // lip
+  [-0.45, 0.45, 1], // mouth corner / chin
+  [-0.33, 0.5, 0], // jaw
+  [-0.2, 0.52, 0],
+  [-0.1, 0.44, 0], // throat
+  [-0.1, 0.32, 0], // neck front (slim)
+  [-0.2, 0.2, 0], // chest swell
+  [-0.28, 0.08, 0],
+];
+const KNIGHT_EYE = [-0.2, 0.78]; // where the eye sits on the profile
+
+/** The Knight profile as a closed list of [x, y] points (`samples` per control segment). */
+function knightOutline(samples = 6) {
+  const n = KNIGHT_CTRL.length;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a = KNIGHT_CTRL[i];
+    const b = KNIGHT_CTRL[(i + 1) % n];
+    const p0 = a[2] ? a : KNIGHT_CTRL[(i + n - 1) % n];
+    const p3 = b[2] ? b : KNIGHT_CTRL[(i + 2) % n];
+    for (let s = 0; s < samples; s++) {
+      const t = s / samples;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      out.push(
+        [0, 1].map(
+          (k) =>
+            0.5 *
+            (2 * a[k] +
+              (-p0[k] + b[k]) * t +
+              (2 * p0[k] - 5 * a[k] + 4 * b[k] - p3[k]) * t2 +
+              (-p0[k] + 3 * a[k] - 3 * b[k] + p3[k]) * t3),
+        ),
+      );
+    }
+  }
+  return out;
+}
 
 /** Does this shape attack the opponent after their turn? (the Attacker tag) */
 function isAttackerShape(shapeId) {
@@ -196,11 +289,13 @@ function isNeutralShape(shapeId) {
 
 /** Fill color for a token or 2D icon: mid grey for Neutral, else the player color. */
 function tokenColorFor(shapeId, player) {
+  if (shapeId === "bomb") return BOMB_COLOR.clone(); // dark steel, not the mid grey
   if (isNeutralShape(shapeId)) return NEUTRAL_COLOR.clone();
   return PLAYER_COLORS[player === 0 || player === 1 ? player : 0].clone();
 }
 
 function tokenColorCssFor(shapeId, player) {
+  if (shapeId === "bomb") return BOMB_COLOR_CSS;
   if (isNeutralShape(shapeId)) return NEUTRAL_COLOR_CSS;
   return PLAYER_COLOR_CSS[player === 0 || player === 1 ? player : 0];
 }
@@ -937,6 +1032,22 @@ function resetLook() {
 //  - twisting a layer (dragging a side of the cube).
 // Plain mouse movement, hovering, clicking empty space and other keys do not.
 const IDLE_SPIN_DELAY_MS = 5000;
+// All Settings toggles now default to ON. Once per browser, clear any older
+// saved on/off choices (for example Square details saved as off when it used
+// to default to off), so every toggle starts ON. After that, toggling a
+// setting during play is saved as usual.
+const SETTINGS_DEFAULTS_VERSION_KEY = "tictactoe2-settings-defaults";
+const SETTINGS_DEFAULTS_VERSION = "all-on-1";
+try {
+  if (localStorage.getItem(SETTINGS_DEFAULTS_VERSION_KEY) !== SETTINGS_DEFAULTS_VERSION) {
+    for (const key of ["tictactoe2-idle-spin", "tictactoe2-particles", "tictactoe2-square-details"]) {
+      localStorage.removeItem(key);
+    }
+    localStorage.setItem(SETTINGS_DEFAULTS_VERSION_KEY, SETTINGS_DEFAULTS_VERSION);
+  }
+} catch (error) {
+  // Storage can be blocked; the defaults (all on) are fine.
+}
 const IDLE_SPIN_DEG_PER_SEC = 7;
 const IDLE_SPIN_EASE_IN_S = 1.6; // eases in gently
 const IDLE_SPIN_EASE_OUT_S = 0.2; // stops quickly on input
@@ -1826,6 +1937,10 @@ window.addEventListener("resize", () => updateHandScale());
 let currentPlayer = 0;
 // The id of the shape card that is selected, or null if none is selected.
 let selectedShapeId = null;
+// The Horse the player picked up to jump, or null: { sticker, targets }. It is
+// picked by clicking one of your own Horses; the squares it can jump to get a
+// small outline. Only one of this and selectedShapeId is active at a time.
+let horseSel = null;
 // The square under the pointer, or null (used for the hover tint and the ghost).
 let hoveredSticker = null;
 // The layer that is picked up or turning right now, or null. While it is set,
@@ -1864,11 +1979,125 @@ function shuffled(list) {
 function dealNewOffer(fixed = null) {
   if (fixed && fixed.length) return fixed.slice();
   const allowed = allowedShapeIds();
-  return shuffled(allowed).slice(0, Math.min(offerCount, allowed.length));
+  const count = Math.min(offerCount, allowed.length);
+  // Pick `count` different shapes at random. A shape's chance is its deal
+  // weight (Rare shapes have less), and each pick is taken out of the pool.
+  const pool = allowed.slice();
+  const picked = [];
+  while (picked.length < count && pool.length > 0) {
+    const total = pool.reduce((sum, id) => sum + dealWeightOf(id), 0);
+    let roll = Math.random() * total;
+    let index = 0;
+    for (; index < pool.length - 1; index++) {
+      roll -= dealWeightOf(pool[index]);
+      if (roll <= 0) break;
+    }
+    picked.push(pool.splice(index, 1)[0]);
+  }
+  // Shuffle so a rare shape is not always in the same card slot.
+  return shuffled(picked);
 }
 
 function dealOffer(fixed = null) {
   offeredIds = dealNewOffer(fixed);
+}
+
+// --- Horse icon: a flat chess Knight, facing LEFT -------------------------------------
+// Drawn in a 100 x 100 design space (x 16..80, y 10..91), mapped onto the card so the
+// icon is about `f` wide. The head/neck and the pedestal base are separate closed
+// shapes, so the outline also draws the line where the neck meets the base.
+const HORSE_ICON_SCALE = 1 / 68; // design units -> units of f
+const horseIconX = (x, f) => (x - 48) * f * HORSE_ICON_SCALE;
+const horseIconY = (y, f) => (y - 50.5) * f * HORSE_ICON_SCALE;
+
+/** Trace a closed path of [cmd, ...coords] in design space. */
+function horseIconTrace(ctx, cmds, f) {
+  const X = (x) => horseIconX(x, f);
+  const Y = (y) => horseIconY(y, f);
+  for (const c of cmds) {
+    if (c[0] === "M") ctx.moveTo(X(c[1]), Y(c[2]));
+    else if (c[0] === "L") ctx.lineTo(X(c[1]), Y(c[2]));
+    else if (c[0] === "C") ctx.bezierCurveTo(X(c[1]), Y(c[2]), X(c[3]), Y(c[4]), X(c[5]), Y(c[6]));
+    else if (c[0] === "Q") ctx.quadraticCurveTo(X(c[1]), Y(c[2]), X(c[3]), Y(c[4]));
+  }
+  ctx.closePath();
+}
+
+// Head and neck, starting at the right end of the base top and going counter-clockwise.
+const HORSE_ICON_HEAD = [
+  ["M", 73, 73],
+  ["C", 76.5, 65, 78, 57, 78, 50], // back / mane, up and slightly outward
+  ["C", 78, 39, 75, 30, 70, 24], // arching over the crown
+  ["C", 64, 19, 56, 18, 48, 18], // to the back of the ear
+  ["C", 46, 15, 42.5, 10.5, 40, 10], // up to the ear tip
+  ["Q", 38.5, 9.6, 38, 12], // rounded tip
+  ["C", 37.3, 14.5, 36.6, 17, 36, 19], // down the front of the ear
+  ["C", 33.5, 20.5, 31.5, 22.5, 30, 25], // forehead / brow
+  ["C", 25, 32, 19.5, 42, 16, 52], // face down to the snout
+  ["C", 14.8, 55, 15.5, 57, 17, 57.5], // rounded snout tip
+  ["C", 20.5, 59.5, 24.5, 60.3, 28, 60], // muzzle / chin
+  ["C", 31, 58.5, 33.5, 56.5, 36, 54], // jawline
+  ["C", 40.5, 50.5, 45, 47, 49, 44], // up into the notch under the cheek
+  ["C", 48.2, 48, 47, 51.5, 46, 55], // cheek tuck
+  ["C", 44, 58.5, 40.5, 61, 37, 63], // throat
+  ["C", 34.5, 66, 32.5, 69.5, 31, 73], // chest down to the base
+  ["L", 73, 73],
+];
+
+// Pedestal base: flat bottom, short straight sides, rounded shoulders, slightly arched top.
+const HORSE_ICON_BASE = [
+  ["M", 24, 91],
+  ["L", 80, 91],
+  ["L", 80, 85],
+  ["C", 80, 78.5, 77.5, 74.5, 73, 73.6],
+  ["Q", 52, 72.2, 31, 73.6],
+  ["C", 26.5, 74.5, 24, 78.5, 24, 85],
+  ["L", 24, 91],
+];
+
+/** The flat Horse icon: the Knight head and neck plus its pedestal. */
+function knightIconPath(ctx, f) {
+  horseIconTrace(ctx, HORSE_ICON_HEAD, f);
+  horseIconTrace(ctx, HORSE_ICON_BASE, f);
+}
+
+/** The almond eye, and a soft shading crescent along the back of the neck. */
+function paintHorseEye(ctx, f, css) {
+  const X = (x) => horseIconX(x, f);
+  const Y = (y) => horseIconY(y, f);
+  ctx.save();
+  // Shading crescent along the inner back / right edge of the neck (clipped to the head).
+  ctx.beginPath();
+  horseIconTrace(ctx, HORSE_ICON_HEAD, f);
+  ctx.clip();
+  ctx.beginPath();
+  ctx.moveTo(X(70), Y(25));
+  ctx.bezierCurveTo(X(75), Y(31), X(77.5), Y(40), X(77.5), Y(50));
+  ctx.bezierCurveTo(X(77.5), Y(57), X(76), Y(65), X(72.5), Y(72.5));
+  ctx.lineTo(X(68), Y(72.5));
+  ctx.bezierCurveTo(X(71.5), Y(65), X(73), Y(57), X(73), Y(50));
+  ctx.bezierCurveTo(X(73), Y(41), X(70.5), Y(33), X(66), Y(27));
+  ctx.closePath();
+  ctx.fillStyle = "rgba(0, 0, 0, 0.16)";
+  ctx.fill();
+  // A tiny soft shadow under the jaw.
+  ctx.beginPath();
+  ctx.moveTo(X(29), Y(61.5));
+  ctx.bezierCurveTo(X(33), Y(60), X(37), Y(57.5), X(40), Y(54.5));
+  ctx.bezierCurveTo(X(37), Y(58.5), X(33.5), Y(61.5), X(30), Y(63));
+  ctx.closePath();
+  ctx.fillStyle = "rgba(0, 0, 0, 0.14)";
+  ctx.fill();
+  ctx.restore();
+  // The eye: a solid dark almond, tilted down-left toward the snout.
+  ctx.save();
+  ctx.translate(X(39), Y(30));
+  ctx.rotate(0.32);
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 4.2 * f * HORSE_ICON_SCALE, 2.5 * f * HORSE_ICON_SCALE, 0, 0, Math.PI * 2);
+  ctx.fillStyle = css;
+  ctx.fill();
+  ctx.restore();
 }
 
 /** A chunky plus path centered at the origin, used by both Plus and Cross. */
@@ -1933,6 +2162,10 @@ function cardShapePath(ctx, shapeId, f) {
     ctx.quadraticCurveTo(hi, -hi, hi - ri, -hi);
     ctx.lineTo(-hi + ri, -hi);
     ctx.quadraticCurveTo(-hi, -hi, -hi, -hi + ri);
+  } else if (shapeId === "horse") {
+    knightIconPath(ctx, f);
+  } else if (shapeId === "bomb") {
+    bombIconPath(ctx, f);
   } else if (shapeId === "triangle") {
     // Same chunky rounded triangle as the token: width f, height 0.88 f, apex up.
     const w = f;
@@ -1968,6 +2201,135 @@ function cardShapePath(ctx, shapeId, f) {
   }
 }
 
+// --- Bomb icon -----------------------------------------------------------------
+// A round bomb with a cap and a curly fuse that ends in a spark. The body, cap,
+// fuse and spark are one outline (all drawn the same way round, so they merge).
+const BOMB_ICON = { cy: 0.1, r: 0.4 };
+
+function bombFuseCurve(f) {
+  const top = (BOMB_ICON.cy - BOMB_ICON.r - 0.06) * f;
+  const pts = [];
+  for (let i = 0; i <= 12; i++) {
+    const t = i / 12;
+    const u = 1 - t;
+    // cubic bezier: up from the cap, curving over to the right
+    const p = [
+      [0, top + 0.02 * f],
+      [0.02 * f, top - 0.14 * f],
+      [0.2 * f, top - 0.22 * f],
+      [0.3 * f, top - 0.1 * f],
+    ];
+    pts.push([
+      u * u * u * p[0][0] + 3 * u * u * t * p[1][0] + 3 * u * t * t * p[2][0] + t * t * t * p[3][0],
+      u * u * u * p[0][1] + 3 * u * u * t * p[1][1] + 3 * u * t * t * p[2][1] + t * t * t * p[3][1],
+    ]);
+  }
+  return pts;
+}
+
+function bombStarPoints(cx, cy, outer, inner, spikes = 4, turn = 0) {
+  const pts = [];
+  for (let i = 0; i < spikes * 2; i++) {
+    const a = turn + (i * Math.PI) / spikes - Math.PI / 2;
+    const rr = i % 2 === 0 ? outer : inner;
+    pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]);
+  }
+  return pts;
+}
+
+function bombIconPath(ctx, f) {
+  const cy = BOMB_ICON.cy * f;
+  const r = BOMB_ICON.r * f;
+  // body
+  ctx.moveTo(r, cy);
+  ctx.arc(0, cy, r, 0, Math.PI * 2);
+  // cap (a little block on top)
+  const cw = 0.15 * f;
+  const capTop = cy - r - 0.07 * f;
+  const capBottom = cy - r * 0.9;
+  ctx.moveTo(-cw, capBottom);
+  ctx.lineTo(-cw, capTop);
+  ctx.lineTo(cw, capTop);
+  ctx.lineTo(cw, capBottom);
+  ctx.closePath();
+  // fuse: a thin curved band
+  const mid = bombFuseCurve(f);
+  const w = 0.032 * f;
+  const left = [];
+  const right = [];
+  for (let i = 0; i < mid.length; i++) {
+    const a = mid[Math.max(0, i - 1)];
+    const b = mid[Math.min(mid.length - 1, i + 1)];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    left.push([mid[i][0] + nx * w, mid[i][1] + ny * w]);
+    right.push([mid[i][0] - nx * w, mid[i][1] - ny * w]);
+  }
+  let poly = [...left, ...right.reverse()];
+  let area = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    const q = poly[(i + 1) % poly.length];
+    area += p[0] * q[1] - q[0] * p[1];
+  }
+  if (area < 0) poly = poly.reverse(); // same way round as the body
+  ctx.moveTo(poly[0][0], poly[0][1]);
+  for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i][0], poly[i][1]);
+  ctx.closePath();
+  // spark at the fuse tip
+  const tip = mid[mid.length - 1];
+  const star = bombStarPoints(tip[0] + 0.02 * f, tip[1] - 0.02 * f, 0.13 * f, 0.05 * f);
+  ctx.moveTo(star[0][0], star[0][1]);
+  for (let i = 1; i < star.length; i++) ctx.lineTo(star[i][0], star[i][1]);
+  ctx.closePath();
+}
+
+/** The icon's inner details: shiny cap, highlight, and the orange spark. */
+function paintBombDetails(ctx, f, rimCss) {
+  const cy = BOMB_ICON.cy * f;
+  const r = BOMB_ICON.r * f;
+  // highlight on the upper left of the body
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.strokeStyle = "rgba(255,255,255,0.5)";
+  ctx.lineWidth = 0.06 * f;
+  ctx.beginPath();
+  ctx.arc(0, cy, r * 0.72, Math.PI * 1.08, Math.PI * 1.42);
+  ctx.stroke();
+  // lighter steel cap with its own thin outline
+  const cw = 0.15 * f;
+  const capTop = cy - r - 0.07 * f;
+  const capH = 0.13 * f;
+  ctx.fillStyle = "#a3a9b5";
+  ctx.strokeStyle = rimCss;
+  ctx.lineWidth = 0.03 * f;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.rect(-cw, capTop, cw * 2, capH);
+  ctx.fill();
+  ctx.stroke();
+  // the spark
+  const tip = bombFuseCurve(f).slice(-1)[0];
+  const sx = tip[0] + 0.02 * f;
+  const sy = tip[1] - 0.02 * f;
+  const star = bombStarPoints(sx, sy, 0.13 * f, 0.05 * f);
+  ctx.beginPath();
+  star.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+  ctx.closePath();
+  ctx.fillStyle = "#ff9a1f";
+  ctx.fill();
+  const core = bombStarPoints(sx, sy, 0.07 * f, 0.03 * f, 4, Math.PI / 4);
+  ctx.beginPath();
+  core.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+  ctx.closePath();
+  ctx.fillStyle = "#fff0a0";
+  ctx.fill();
+  ctx.restore();
+}
+
 /** Draw the flat card icon, then shift it so its visible box is exactly centered. */
 function paintOfferedShape(ctx, size, shapeId, fillCss, rimCss = "#141414") {
   const f = size * 0.68; // overall shape width, like SHAPE_FOOTPRINT on the cube
@@ -1984,6 +2346,8 @@ function paintOfferedShape(ctx, size, shapeId, fillCss, rimCss = "#141414") {
     if (colors) {
       target.fillStyle = fillCss;
       target.fill();
+      if (shapeId === "horse") paintHorseEye(target, f, rimCss);
+      if (shapeId === "bomb") paintBombDetails(target, f, rimCss);
     }
     target.restore();
   };
@@ -2178,7 +2542,7 @@ function buildHand() {
   handEl.replaceChildren();
   updateHandScale();
 
-  if (selectedShapeId !== null) {
+  if (selectedShapeId !== null || horseSel !== null) {
     const slot = document.createElement("div");
     slot.className = "shape-cancel-slot";
     const cancel = document.createElement("button");
@@ -2191,6 +2555,7 @@ function buildHand() {
     cancel.addEventListener("click", () => {
       if (inputLocked || handMoving) return;
       selectedShapeId = null;
+      dropHorseSelection();
       markInput();
       renderHand();
     });
@@ -2221,6 +2586,7 @@ function buildHand() {
     card.setAttribute("aria-label", shape.name);
 
     // Tags + ability sit above the shape and fade in on hover.
+    // The tag icons are directly above the ability description.
     const meta = document.createElement("div");
     meta.className = "shape-card-meta";
 
@@ -2228,17 +2594,17 @@ function buildHand() {
     ability.className = "shape-card-ability";
     ability.textContent = shape.ability;
 
-    meta.append(ability);
+    meta.append(tagChipRow(shape), ability);
 
     const preview = makeOfferedPreview(shape.id, currentPlayer);
 
-    // The name + tag chips are hidden until the card is hovered (see style.css).
+    // The name is hidden until the card is hovered (see style.css).
     const title = document.createElement("div");
     title.className = "shape-card-title";
     const name = document.createElement("span");
     name.className = "shape-card-name";
     name.textContent = shape.name;
-    title.append(name, tagChipRow(shape));
+    title.append(name);
 
     card.append(meta, preview, title);
     card.addEventListener("click", () => {
@@ -2277,7 +2643,7 @@ async function renderHand(tintSwap = null) {
 
   buildHand();
 
-  if (selectedShapeId === null) {
+  if (selectedShapeId === null && horseSel === null) {
     const cards = [...handEl.querySelectorAll(".shape-card")];
     if (cards.length > 0) {
       const fromTint = tintSwap
@@ -2520,11 +2886,363 @@ function makeOutlineMaterial(opacity, player = 1) {
   });
 }
 
+// --- The 3D Horse (a real chess Knight) --------------------------------------------
+// Unlike the flat tokens, the Horse is a real 3D chess piece standing up off the
+// square: a sculpted Staunton Knight (see knight-mesh.js for the model and its
+// CC0 license). Like every token it is unlit: the shading is baked into the
+// vertex colors from fixed light directions (in the Knight's own space, so the
+// light turns with it), plus a soft highlight, and a slightly bigger black copy
+// drawn from the inside gives the cartoon outline.
+const HORSE_HULL = 0.011; // thickness of the black outline
+const HORSE_FACING = Math.PI / 4; // which way a newly placed Knight looks (in the square's plane)
+const HORSE_LIGHT_A = new THREE.Vector3(-0.45, -0.55, 0.7).normalize(); // key light: front-left, above
+const HORSE_LIGHT_B = new THREE.Vector3(0.6, 0.5, 0.35).normalize(); // soft fill from the back
+const HORSE_HALF = HORSE_LIGHT_A.clone().add(new THREE.Vector3(0, 0, 1)).normalize();
+
+/** Baked brightness (0..1) of a surface facing `normal`: two lights plus a small shiny spot. */
+function horseShade(normal) {
+  const shade =
+    0.42 +
+    0.46 * Math.max(0, normal.dot(HORSE_LIGHT_A)) +
+    0.12 * Math.max(0, normal.dot(HORSE_LIGHT_B)) +
+    0.22 * Math.pow(Math.max(0, normal.dot(HORSE_HALF)), 18);
+  return Math.min(1, shade);
+}
+
+let horseParts = null;
+/** Decode the shared Knight geometries once (every Horse token reuses them). */
+function getHorseParts() {
+  if (horseParts) return horseParts;
+  const data = decodeKnightMesh();
+  const count = data.positions.length / 3;
+  const body = new THREE.BufferGeometry();
+  body.setAttribute("position", new THREE.BufferAttribute(data.positions, 3));
+  body.setAttribute("normal", new THREE.BufferAttribute(data.normals, 3));
+  body.setIndex(new THREE.BufferAttribute(data.index, 1));
+  const colors = new Float32Array(count * 3);
+  const n = new THREE.Vector3();
+  for (let i = 0; i < count; i++) {
+    n.fromBufferAttribute(body.attributes.normal, i);
+    colors[i * 3] = colors[i * 3 + 1] = colors[i * 3 + 2] = horseShade(n);
+  }
+  body.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+  // Outline: the same mesh pushed out along smooth normals, drawn back faces only.
+  const hullPos = new Float32Array(data.positions.length);
+  for (let i = 0; i < count; i++) {
+    for (let k = 0; k < 3; k++) hullPos[i * 3 + k] = data.positions[i * 3 + k] + data.hullNormals[i * 3 + k] * HORSE_HULL;
+  }
+  const hull = new THREE.BufferGeometry();
+  hull.setAttribute("position", new THREE.BufferAttribute(hullPos, 3));
+  hull.setIndex(new THREE.BufferAttribute(data.index, 1));
+
+  horseParts = {
+    body,
+    hull,
+    eye: new THREE.SphereGeometry(0.0125, 10, 8),
+  };
+  return horseParts;
+}
+
+/** Build the 3D Horse token. Same contract as the flat tokens (a group on the sticker's +Z). */
+function makeHorseToken(player, opacity = 1) {
+  const parts = getHorseParts();
+  const color = tokenColorFor("horse", player);
+  const group = new THREE.Group();
+  group.userData = { kind: "token", shapeId: "horse", player, animating: false };
+
+  const plain = (geometry, material, name, order) => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = name;
+    mesh.renderOrder = order;
+    return mesh;
+  };
+
+  const model = new THREE.Group();
+  model.name = "horseModel";
+  model.position.z = -SHAPE_DEPTH / 2; // the base's bottom sits SHAPE_LIFT above the square
+  model.rotation.z = HORSE_FACING + (player === 1 ? Math.PI : 0); // the two players' Knights face each other
+  group.userData.horseFacing = model.rotation.z;
+  group.add(model);
+
+  const knightMat = new THREE.MeshBasicMaterial({
+    color,
+    vertexColors: true,
+    toneMapped: false,
+    transparent: opacity < 1,
+    opacity,
+    depthWrite: opacity >= 1,
+  });
+  const hull = plain(
+    parts.hull,
+    new THREE.MeshBasicMaterial({
+      color: PLAYER_RIM_COLORS[player === 0 || player === 1 ? player : 1],
+      side: THREE.BackSide,
+      toneMapped: false,
+      transparent: opacity < 1,
+      opacity,
+      depthWrite: opacity >= 1,
+    }),
+    "horseHull",
+    1,
+  );
+  hull.raycast = () => {};
+  model.add(hull, plain(parts.body, knightMat, "horseKnight", 2));
+
+  // Two small dark eyes, one on each side of the head.
+  const eyeMat = new THREE.MeshBasicMaterial({
+    color: 0x141414,
+    toneMapped: false,
+    transparent: opacity < 1,
+    opacity,
+    depthWrite: opacity >= 1,
+  });
+  for (const [x, y, z] of KNIGHT_EYES) {
+    const eye = plain(parts.eye, eyeMat, "horseEye", 3);
+    eye.position.set(x, y, z);
+    eye.raycast = () => {};
+    model.add(eye);
+  }
+
+  group.position.z = SHAPE_LIFT + SHAPE_DEPTH / 2;
+  group.raycast = () => {};
+  return group;
+}
+
+// --- Bomb: a 3D sphere that sinks halfway into its square ---------------------------
+// While it is being previewed or dropped it is a whole sphere (dark steel with a
+// cap and a curly fuse). As it lands, the lower half is squashed flat against
+// the sticker, so the stamped Bomb is a dome sitting flush on the square: only
+// the top half, the cap and the fuse stick out, and nothing pokes into the cube.
+const BOMB_R = 0.27; // sphere radius
+const BOMB_REST_Z = 0.01; // sphere centre above the sticker once stamped (half in)
+const BOMB_HULL = 0.024; // black outline thickness
+const BOMB_LIGHT_A = new THREE.Vector3(-0.35, 0.8, 0.45).normalize();
+const BOMB_LIGHT_B = new THREE.Vector3(0.7, 0.2, -0.3).normalize();
+const BOMB_HALF = BOMB_LIGHT_A.clone().add(new THREE.Vector3(0, 1, 0)).normalize();
+const BOMB_ORANGE = new THREE.Color(0xff8a1f);
+const bombTokens = new Set(); // every Bomb token alive (their sink and spark are updated each frame)
+let bombGlowTexture = null;
+
+/** Bake fixed shading (two lights and a small shiny spot) into vertex colors. */
+function bakeBombColors(geometry, base, spec = 0.6) {
+  if (!geometry.attributes.normal) geometry.computeVertexNormals();
+  const nrm = geometry.attributes.normal;
+  const colors = new Float32Array(nrm.count * 3);
+  const n = new THREE.Vector3();
+  for (let i = 0; i < nrm.count; i++) {
+    n.fromBufferAttribute(nrm, i).normalize();
+    const shade = 0.3 + 0.55 * Math.max(0, n.dot(BOMB_LIGHT_A)) + 0.12 * Math.max(0, n.dot(BOMB_LIGHT_B));
+    const shine = Math.pow(Math.max(0, n.dot(BOMB_HALF)), 44) * spec;
+    colors[i * 3] = Math.min(1, base.r * shade + shine);
+    colors[i * 3 + 1] = Math.min(1, base.g * shade + shine);
+    colors[i * 3 + 2] = Math.min(1, base.b * shade + shine);
+  }
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return geometry;
+}
+
+let bombPartsCache = null;
+function getBombParts() {
+  if (bombPartsCache) return bombPartsCache;
+  const R = BOMB_R;
+  const seg = [48, 24];
+  const full = Math.PI * 2;
+  const half = Math.PI / 2;
+  const steel = BOMB_COLOR;
+  const lightSteel = new THREE.Color(0x949baa);
+  const rope = new THREE.Color(0xb59a66);
+  const y0 = R * 0.87; // the cap's bottom edge is hidden inside the sphere
+  const lathe = (pts, c, spec) =>
+    bakeBombColors(new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), 28), c, spec);
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, y0 + 0.05, 0),
+    new THREE.Vector3(0.012, y0 + 0.1, 0),
+    new THREE.Vector3(0.05, y0 + 0.148, 0),
+    new THREE.Vector3(0.115, y0 + 0.17, 0),
+    new THREE.Vector3(0.17, y0 + 0.145, 0),
+  ]);
+  const tip = curve.getPoint(1);
+  bombPartsCache = {
+    upper: bakeBombColors(new THREE.SphereGeometry(R, seg[0], seg[1], 0, full, 0, half), steel, 0.75),
+    lower: bakeBombColors(new THREE.SphereGeometry(R, seg[0], seg[1], 0, full, half, half), steel, 0.75),
+    hullUpper: new THREE.SphereGeometry(R + BOMB_HULL, seg[0], seg[1], 0, full, 0, half),
+    hullLower: new THREE.SphereGeometry(R + BOMB_HULL, seg[0], seg[1], 0, full, half, half),
+    collar: lathe(
+      [[0, y0], [0.095, y0], [0.102, y0 + 0.014], [0.102, y0 + 0.052], [0.088, y0 + 0.07], [0, y0 + 0.07]],
+      lightSteel,
+      0.5,
+    ),
+    collarHull: new THREE.LatheGeometry(
+      [[0, y0 - 0.012], [0.118, y0 - 0.012], [0.126, y0 + 0.014], [0.126, y0 + 0.056], [0.106, y0 + 0.094], [0, y0 + 0.094]].map(
+        ([x, y]) => new THREE.Vector2(x, y),
+      ),
+      28,
+    ),
+    fuse: bakeBombColors(new THREE.TubeGeometry(curve, 28, 0.017, 8, false), rope, 0.2),
+    fuseHull: new THREE.TubeGeometry(curve, 28, 0.034, 8, false),
+    tipCap: bakeBombColors(new THREE.SphereGeometry(0.019, 10, 8), new THREE.Color(0x2a2420), 0),
+    spark: new THREE.SphereGeometry(0.03, 10, 8),
+    rim: new THREE.CircleGeometry(R + BOMB_HULL, 48).rotateX(-Math.PI / 2),
+    tip,
+  };
+  return bombPartsCache;
+}
+
+function makeBombToken(player, opacity = 1) {
+  const parts = getBombParts();
+  // A dark sphere would vanish at the usual ghost see-through level, so its preview is firmer.
+  if (opacity < 1) opacity = Math.max(opacity, 0.62);
+  const group = new THREE.Group();
+  group.userData = {
+    kind: "token",
+    shapeId: "bomb",
+    player,
+    animating: false,
+    armed: false,
+    phase: Math.random() * 10,
+    nextEmber: 0,
+  };
+  const alpha = { transparent: opacity < 1, opacity, depthWrite: opacity >= 1 };
+  const solid = () => new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, ...alpha });
+  const hullMat = () => new THREE.MeshBasicMaterial({ color: 0x141414, side: THREE.BackSide, toneMapped: false, ...alpha });
+  const part = (geometry, material, name, order, pick) => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = name;
+    mesh.renderOrder = order;
+    if (!pick) mesh.raycast = () => {};
+    return mesh;
+  };
+
+  const model = new THREE.Group(); // built with y up; turned so its up is the square's outward normal
+  model.name = "bombModel";
+  model.rotation.x = Math.PI / 2;
+  group.add(model);
+
+  const bodyMats = [solid(), solid(), solid(), solid()];
+  model.add(
+    part(parts.hullUpper, hullMat(), "bombHull", 1, false),
+    part(parts.upper, bodyMats[0], "bombUpper", 2, true),
+    part(parts.collarHull, hullMat(), "bombHull", 1, false),
+    part(parts.collar, bodyMats[1], "bombCollar", 2, true),
+    part(parts.fuseHull, hullMat(), "bombHull", 1, false),
+    part(parts.fuse, bodyMats[2], "bombFuse", 2, true),
+  );
+  // A flat black ring on the sticker around the dome's foot: the outline once the lower half is gone.
+  const rim = part(parts.rim, new THREE.MeshBasicMaterial({ color: 0x141414, side: THREE.DoubleSide, toneMapped: false, ...alpha }), "bombRim", 0, false);
+  rim.position.y = 0.002;
+  model.add(rim);
+  group.userData.rim = rim;
+  // The lower half: squashed flat against the sticker as the Bomb sinks in.
+  const lower = new THREE.Group();
+  lower.name = "bombLower";
+  lower.add(part(parts.hullLower, hullMat(), "bombHull", 1, false), part(parts.lower, bodyMats[3], "bombLowerBody", 2, false));
+  model.add(lower);
+
+  // The fuse tip and its spark (hidden until the Bomb is armed).
+  const tipMesh = part(parts.tipCap, solid(), "bombTip", 3, false);
+  tipMesh.position.copy(parts.tip);
+  model.add(tipMesh);
+  const spark = new THREE.Group();
+  spark.name = "bombSpark";
+  spark.visible = false;
+  spark.position.copy(parts.tip);
+  const core = part(
+    parts.spark,
+    new THREE.MeshBasicMaterial({ color: 0xffe066, toneMapped: false, ...alpha, depthWrite: false }),
+    "sparkCore",
+    5,
+    false,
+  );
+  spark.add(core);
+  if (!bombGlowTexture) bombGlowTexture = makeSoftDotTexture(64);
+  const glow = (color, size, name) => {
+    const sprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: bombGlowTexture,
+        color,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    sprite.name = name;
+    sprite.scale.setScalar(size);
+    sprite.renderOrder = 6;
+    sprite.raycast = () => {};
+    return sprite;
+  };
+  spark.add(glow(0xff6a0a, 0.27, "sparkGlow"), glow(0xffd860, 0.1, "sparkHot"));
+  model.add(spark);
+
+  group.userData.bodyMats = bodyMats;
+  group.userData.lower = lower;
+  group.userData.spark = spark;
+  group.userData.core = core;
+  // A preview floats on top of its square as a whole sphere; a placed Bomb rests half in.
+  group.position.z = opacity < 1 ? BOMB_R + BOMB_HULL + 0.02 : BOMB_REST_Z;
+  group.raycast = () => {};
+  bombTokens.add(group);
+  return group;
+}
+
+/** Light the fuse (or put it out). */
+function setBombArmed(token, armed) {
+  if (!token) return;
+  token.userData.armed = armed;
+  const spark = token.userData.spark;
+  if (spark) spark.visible = armed;
+  if (!armed) for (const mat of token.userData.bodyMats || []) mat.color.setRGB(1, 1, 1);
+}
+
+const _bombTip = new THREE.Vector3();
+const _bombNormal = new THREE.Vector3();
+/** Every frame: sink the lower half flat while the Bomb is low, and flicker the spark. */
+function updateBombTokens(time) {
+  for (const token of bombTokens) {
+    if (!token.parent) {
+      if (token.userData.kind !== "ghost") bombTokens.delete(token);
+      continue;
+    }
+    const ud = token.userData;
+    // How high the sphere's centre is above the sticker, in the cube's units.
+    const h = token.position.z;
+    const sz = Math.max(0.05, token.scale.z);
+    const f = Math.min(1, Math.max(0, h / ((BOMB_R + BOMB_HULL) * sz)));
+    if (ud.lower) {
+      ud.lower.scale.y = Math.max(f, 0.001);
+      ud.lower.visible = f > 0.04;
+    }
+    if (ud.rim) ud.rim.visible = f < 0.3;
+    if (!ud.armed) continue;
+    const flick = 0.5 + 0.5 * Math.sin(time * 31 + ud.phase) * Math.sin(time * 17 + ud.phase * 2.3);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 6 + ud.phase);
+    if (ud.spark) {
+      ud.spark.scale.setScalar(0.85 + 0.45 * flick);
+      const glow = ud.spark.getObjectByName("sparkGlow");
+      if (glow) glow.material.opacity = 0.5 + 0.4 * flick;
+      if (ud.core) ud.core.material.color.setRGB(1, 0.78 + 0.2 * flick, 0.25 + 0.3 * flick);
+    }
+    // A faint warm tint on the whole Bomb.
+    for (const mat of ud.bodyMats || []) mat.color.setRGB(1, 0.86 + 0.06 * pulse, 0.74 + 0.08 * pulse);
+    // Little embers fly off the fuse (only with Particle on, only for a placed Bomb).
+    if (particlesEnabled && token.parent.userData && token.parent.userData.token === token && time > ud.nextEmber) {
+      ud.nextEmber = time + 0.12 + Math.random() * 0.12;
+      ud.spark.getWorldPosition(_bombTip);
+      stickerWorldNormal(token.parent, _bombNormal);
+      spawnBurst(_bombTip, _bombNormal, BOMB_ORANGE, { count: 1, speed: 0.7, gravity: -0.4, life: 0.35, size: 0.045 });
+    }
+  }
+}
+
 /**
  * Build a 2.5D token in the player's color. The group is meant to be a
  * child of a sticker, sitting on the sticker's +Z (outward) axis.
  */
 function makeShapeToken(shapeId, player, opacity = 1, heading = 0) {
+  if (shapeId === "horse") return makeHorseToken(player, opacity);
+  if (shapeId === "bomb") return makeBombToken(player, opacity);
   const color = tokenColorFor(shapeId, player);
   const group = new THREE.Group();
   group.userData = {
@@ -2952,6 +3670,548 @@ function breakShield(sticker) {
   });
 }
 
+// --- Horse: jumping --------------------------------------------------------------
+// On your turn you can click one of your own Horses instead of placing a shape.
+// It shows a small outline square on every square it can jump to (an L: two
+// squares along the surface, then one square to the side, wrapping around the
+// cube's edges onto the next face). Click one and the Horse hops there; that
+// uses your turn.
+
+const jumpOutlines = []; // { group, sticker }
+const JUMP_OUTLINE_OUTER = 0.5;
+const JUMP_OUTLINE_INNER = 0.38;
+const JUMP_RIM_GEOM = new THREE.ShapeGeometry(makeFrameShape(JUMP_OUTLINE_OUTER + 0.06, JUMP_OUTLINE_INNER - 0.05));
+const JUMP_FILL_GEOM = new THREE.ShapeGeometry(makeFrameShape(JUMP_OUTLINE_OUTER, JUMP_OUTLINE_INNER));
+const jumpRimMaterial = new THREE.MeshBasicMaterial({
+  color: 0x141414,
+  toneMapped: false,
+  transparent: true,
+  opacity: 0.95,
+  depthWrite: false,
+});
+const jumpCaptureFillMaterial = new THREE.MeshBasicMaterial({ color: 0xff8a1f, toneMapped: false, transparent: true, opacity: 1, depthWrite: false }); // transparent so it draws after (on top of) the dark rim
+const jumpCaptureRimMaterial = new THREE.MeshBasicMaterial({
+  color: 0x5a1400,
+  toneMapped: false,
+  transparent: true,
+  opacity: 0.95,
+  depthWrite: false,
+});
+const jumpFillMaterials = PLAYER_COLORS.map(
+  (c) => new THREE.MeshBasicMaterial({ color: c.clone().lerp(new THREE.Color(0xffffff), 0.3), toneMapped: false, depthWrite: false }),
+);
+
+/** Remove the jump outlines from the cube (the picked-up Horse stays picked up). */
+function hideJumpOutlines() {
+  for (const outline of jumpOutlines) {
+    if (outline.group.parent) outline.group.parent.remove(outline.group);
+  }
+  jumpOutlines.length = 0;
+}
+
+/** Put a small outline square on every square the picked-up Horse can jump to. */
+function showJumpOutlines() {
+  hideJumpOutlines();
+  if (horseSel === null) return;
+  horseSel.targets = horseJumpTargets(horseSel.sticker); // positions are the same after a spring-back
+  for (const sticker of horseSel.targets) {
+    const group = new THREE.Group();
+    group.userData.kind = "jumpOutline";
+    const capture = isOccupied(sticker); // lands on an opponent's shape: shown in orange
+    group.userData.capture = capture;
+    const rim = new THREE.Mesh(JUMP_RIM_GEOM, capture ? jumpCaptureRimMaterial : jumpRimMaterial);
+    rim.renderOrder = 5;
+    rim.raycast = () => {};
+    const fill = new THREE.Mesh(JUMP_FILL_GEOM, capture ? jumpCaptureFillMaterial : jumpFillMaterials[currentPlayer]);
+    fill.position.z = 0.002;
+    fill.renderOrder = 6;
+    fill.raycast = () => {};
+    group.add(rim, fill);
+    // A capture square's frame floats above the shape that is there, so it can't be hidden by it.
+    group.position.z = capture ? SHAPE_LIFT + SHAPE_DEPTH + 0.04 : 0.014;
+    sticker.add(group);
+    jumpOutlines.push({ group, sticker });
+  }
+}
+
+/** A gentle pulse so the jump squares read as "you can click me". */
+function updateJumpOutlines(time) {
+  if (jumpOutlines.length === 0) return;
+  const s = 1 + 0.06 * Math.sin(time * 5);
+  const sc = 1 + 0.1 * Math.sin(time * 9); // capture squares pulse faster
+  for (const outline of jumpOutlines) {
+    const k = outline.group.userData.capture ? sc : s;
+    outline.group.scale.set(k, k, 1);
+  }
+}
+
+/** Put the Horse down again: no jump squares, nothing picked up. (No hand redraw.) */
+function dropHorseSelection() {
+  hideJumpOutlines();
+  horseSel = null;
+}
+
+/** Is `sticker` holding a live Horse of the player whose turn it is? */
+function isOwnHorse(sticker) {
+  return (
+    !!sticker &&
+    sticker.userData.shape === "horse" &&
+    sticker.userData.owner === currentPlayer &&
+    !!sticker.userData.token &&
+    sticker.userData.hp > 0
+  );
+}
+
+/**
+ * Can a Horse of `player` jump onto `target` to destroy what is there? Only a shape
+ * that is one hit from dying: an opponent's (not neutral, not yours) with 1 HP and no
+ * Square shield around it.
+ */
+function isHorseCapture(target, player) {
+  const u = target.userData;
+  // A Square shield around it does not matter: the Horse jumps over it and destroys only the shape inside.
+  return !!u.shape && u.owner !== null && u.owner !== undefined && u.owner !== player && u.hp === 1;
+}
+
+/**
+ * Where can the Horse on `sticker` jump? The squares an L away along the cube's
+ * surface: two steps straight, then one step to the left or right of that
+ * direction. A step that runs off a face turns the corner onto the next face
+ * (the walking direction turns with it), so jumps wrap around the cube's edges
+ * from center, edge and corner squares alike. Empty squares count (a square with
+ * just a Square shield is empty), and so does a square holding an opponent's
+ * shape that is one hit from dying (see isHorseCapture). Each square is listed once.
+ */
+function horseJumpTargets(sticker) {
+  if (!sticker) return [];
+  const limit = (cubeSize - 1) / 2 + 1e-4; // cubie coordinates run -limit..limit
+  const unit = (v) => v.clone().divideScalar(SPACING);
+  const keyOf = (c, n) =>
+    Math.round(c.x * 2) + "," + Math.round(c.y * 2) + "," + Math.round(c.z * 2) + "|" + Math.round(n.x) + "," + Math.round(n.y) + "," + Math.round(n.z);
+  const grid = new Map();
+  for (const s of stickers) grid.set(keyOf(unit(s.parent.position), stickerNormal(s)), s);
+
+  // One step along the surface. Off the edge of the face: stay on the same cubie,
+  // move onto the face we were walking toward, and now walk back "down" it.
+  const step = (st) => {
+    const next = st.c.clone().add(st.d);
+    if (Math.abs(next.x) <= limit && Math.abs(next.y) <= limit && Math.abs(next.z) <= limit) {
+      return { c: next, n: st.n, d: st.d };
+    }
+    return { c: st.c.clone(), n: st.d.clone(), d: st.n.clone().negate() };
+  };
+
+  const start = { c: unit(sticker.parent.position), n: stickerNormal(sticker) };
+  const axes = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+  const dirs = [];
+  for (const axis of axes) {
+    if (Math.abs(axis.dot(start.n)) > 0.5) continue; // not along the face's normal
+    dirs.push(axis.clone(), axis.clone().negate());
+  }
+  const found = new Set();
+  for (const d0 of dirs) {
+    let st = step(step({ c: start.c, n: start.n, d: d0.clone() }));
+    const side = new THREE.Vector3().crossVectors(st.n, st.d); // left/right of the walking direction
+    for (const sign of [1, -1]) {
+      const fin = step({ c: st.c, n: st.n, d: side.clone().multiplyScalar(sign) });
+      const target = grid.get(keyOf(fin.c, fin.n));
+      if (target && target !== sticker && (!isOccupied(target) || isHorseCapture(target, sticker.userData.owner))) found.add(target);
+    }
+  }
+  return stickers.filter((s) => found.has(s)); // in a steady order
+}
+
+/** A quick "no" wiggle for a Horse that has nowhere to jump. */
+function wiggleToken(token) {
+  const start = performance.now();
+  const base = token.rotation.z;
+  function frame(now) {
+    const u = Math.min(1, (now - start) / 320);
+    token.rotation.z = base + Math.sin(u * Math.PI * 6) * 0.12 * (1 - u);
+    if (u < 1) requestAnimationFrame(frame);
+    else token.rotation.z = base;
+  }
+  requestAnimationFrame(frame);
+}
+
+/** Pick up `sticker`'s Horse: show where it can jump and the cancel button. */
+function selectHorse(sticker) {
+  if (!isOwnHorse(sticker)) return false;
+  const targets = horseJumpTargets(sticker);
+  if (targets.length === 0) {
+    wiggleToken(sticker.userData.token);
+    return false;
+  }
+  selectedShapeId = null; // picking up a Horse puts any chosen shape card back
+  hideGhost();
+  horseSel = { sticker, targets };
+  markInput();
+  showJumpOutlines();
+  renderHand();
+  return true;
+}
+
+/**
+ * A click on the cube while nothing is being animated. With a Horse picked up:
+ * a jump square makes it jump, anything else (the Horse itself, another
+ * square) puts it down. Otherwise one of your own Horses gets picked up.
+ * Returns true when the click was used.
+ */
+function handleHorseClick(sticker) {
+  // Holding an offer card: the click is for placing, so it never picks up or toggles a Horse.
+  if (horseSel === null && selectedShapeId !== null) return false;
+  if (horseSel !== null) {
+    if (sticker && sticker !== horseSel.sticker && horseSel.targets.includes(sticker)) {
+      jumpHorse(horseSel.sticker, sticker);
+    } else {
+      dropHorseSelection();
+      markInput();
+      renderHand();
+    }
+    return true;
+  }
+  if (handMoving) return false;
+  if (isOwnHorse(sticker)) {
+    selectHorse(sticker);
+    return true;
+  }
+  return false;
+}
+
+const HORSE_HOP_MS = 560;
+const HORSE_HOP_HEIGHT = 0.85;
+const HORSE_LAND_MS = 220;
+
+/**
+ * Move a token from one square to another in a hop. In flight it is a child of
+ * the cube, so it can cross an edge onto another face; it ends as a child of the
+ * new square at its exact rest pose.
+ */
+function hopToken(fromSticker, toSticker, token, faceTo = null, onImpact = null) {
+  return new Promise((resolve) => {
+    cubeGroup.updateMatrixWorld(true);
+    const restZ = token.position.z;
+    const startPos = cubeGroup.worldToLocal(token.getWorldPosition(new THREE.Vector3()));
+    const endPos = cubeGroup.worldToLocal(toSticker.localToWorld(new THREE.Vector3(0, 0, restZ)));
+    const inverse = cubeGroup.getWorldQuaternion(new THREE.Quaternion()).invert();
+    const qStart = token.getWorldQuaternion(new THREE.Quaternion()).premultiply(inverse);
+    const qEnd = toSticker.getWorldQuaternion(new THREE.Quaternion()).premultiply(inverse);
+    const nStart = new THREE.Vector3(0, 0, 1).applyQuaternion(qStart);
+    const nEnd = new THREE.Vector3(0, 0, 1).applyQuaternion(qEnd);
+    fromSticker.remove(token);
+    cubeGroup.add(token);
+    token.userData.animating = true;
+    const start = performance.now();
+    const up = new THREE.Vector3();
+    // Optional: turn the Horse's model to look along the jump (faceTo = { model, from, to }).
+    const turn = faceTo && faceTo.model ? faceTo : null;
+    let impacted = false;
+    function frame(now) {
+      if (!stickers.includes(toSticker)) {
+        // The game was restarted mid-hop: drop the token.
+        if (token.parent) token.parent.remove(token);
+        resolve();
+        return;
+      }
+      const u = Math.min(1, (now - start) / HORSE_HOP_MS);
+      const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+      token.position.lerpVectors(startPos, endPos, e);
+      up.copy(nStart).lerp(nEnd, e).normalize().multiplyScalar(Math.sin(Math.PI * u) * HORSE_HOP_HEIGHT);
+      token.position.add(up);
+      token.quaternion.slerpQuaternions(qStart, qEnd, e);
+      if (turn) turn.model.rotation.z = turn.from + turn.delta * e;
+      if (onImpact && !impacted && u >= 0.8) {
+        impacted = true; // just before it lands (used when the Horse captures a shape)
+        onImpact();
+      }
+      if (u < 1) {
+        requestAnimationFrame(frame);
+        return;
+      }
+      cubeGroup.remove(token);
+      toSticker.add(token);
+      token.position.set(0, 0, restZ);
+      token.quaternion.identity();
+      token.scale.set(1, 1, 1);
+      token.userData.animating = false;
+      if (turn) {
+        turn.model.rotation.z = turn.from + turn.delta;
+        token.userData.horseFacing = turn.model.rotation.z;
+      }
+      resolve();
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+/** A small squash when the Horse lands (the same soft bounce as a placed shape). */
+function landSquash(token) {
+  return new Promise((resolve) => {
+    const start = performance.now();
+    function frame(now) {
+      const u = Math.min(1, (now - start) / HORSE_LAND_MS);
+      const q = stampSquash(u);
+      token.scale.set(1 + 0.1 * q, 1 + 0.1 * q, 1 - 0.22 * q);
+      if (u < 1 && token.parent) requestAnimationFrame(frame);
+      else {
+        token.scale.set(1, 1, 1);
+        resolve();
+      }
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+/**
+ * Work out how the Horse on `from` should turn to look at `to` when it jumps.
+ * The jump direction is taken into the landing square's own plane, so it also
+ * works when the jump goes around an edge onto the next face. Returns the
+ * model and the turn (shortest way round), or null if there is no direction.
+ */
+function horseTurnForJump(from, to, token, plane = to) {
+  const model = token.getObjectByName("horseModel");
+  if (!model) return null;
+  cubeGroup.updateMatrixWorld(true);
+  const a = from.getWorldPosition(new THREE.Vector3());
+  const b = to.getWorldPosition(new THREE.Vector3());
+  const dir = b.sub(a);
+  const q = plane.getWorldQuaternion(new THREE.Quaternion());
+  const xAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+  const yAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+  const nAxis = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+  dir.addScaledVector(nAxis, -dir.dot(nAxis)); // drop the part out of that square's plane
+  const dx = dir.dot(xAxis);
+  const dy = dir.dot(yAxis);
+  if (Math.hypot(dx, dy) < 1e-6) return null;
+  const target = Math.atan2(dy, dx); // the Knight's snout points along its model's +X
+  const fromAngle = model.rotation.z;
+  let delta = target - fromAngle;
+  delta = Math.atan2(Math.sin(delta), Math.cos(delta)); // shortest turn, in (-pi, pi]
+  return { model, from: fromAngle, delta, target };
+}
+
+const HORSE_PRETURN_MS = 200;
+
+/**
+ * Before the Horse lifts off, it turns on its own square to look at the square
+ * it will jump to (measured in its launch square's plane). Then the hop starts
+ * from that facing and carries on turning onto the landing square's plane.
+ */
+function horsePreTurn(from, to, token) {
+  return new Promise((resolve) => {
+    const turn = horseTurnForJump(from, to, token, from);
+    if (!turn || Math.abs(turn.delta) < 1e-3) {
+      resolve();
+      return;
+    }
+    const start = performance.now();
+    function frame(now) {
+      const u = Math.min(1, (now - start) / HORSE_PRETURN_MS);
+      const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+      turn.model.rotation.z = turn.from + turn.delta * e;
+      if (u < 1 && stickers.includes(from)) requestAnimationFrame(frame);
+      else resolve();
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+/**
+ * The Horse on `from` hops to the square `to` (empty, or holding an opponent's
+ * 1-HP shape, which it destroys). The old square becomes empty (a Square shield
+ * there stays), and the jump uses the turn: the opponent's attackers then
+ * strike as after any move.
+ */
+async function jumpHorse(from, to) {
+  if (inputLocked || !isOwnHorse(from) || !to) return;
+  const capture = isOccupied(to);
+  if (capture && !isHorseCapture(to, from.userData.owner)) return;
+  const token = from.userData.token;
+  inputLocked = true;
+  markInput();
+  hideGhost();
+  hideUnderAttack();
+  dropHorseSelection();
+  handOverTurnLook(); // the next player's look comes in while the Horse hops
+  await horsePreTurn(from, to, token); // look at the target first, on the launch square
+  if (!stickers.includes(to)) return; // the game was restarted meanwhile
+  const faceTo = horseTurnForJump(from, to, token);
+  // A capture: the opponent's shape is destroyed just as the Horse comes down on it.
+  let victimGone = Promise.resolve();
+  await hopToken(from, to, token, faceTo, capture ? () => (victimGone = popDestroyDetached(to)) : null);
+  if (!stickers.includes(to)) return; // the game was restarted meanwhile
+  await victimGone;
+  if (!stickers.includes(to)) return;
+
+  // The data moves with the Horse.
+  const u = from.userData;
+  to.userData.owner = u.owner;
+  to.userData.shape = u.shape;
+  to.userData.hp = u.hp;
+  to.userData.heading = 0;
+  to.userData.placedAt = u.placedAt;
+  to.userData.token = token;
+  u.token = null;
+  u.owner = null;
+  u.shape = null;
+  u.hp = 0;
+  u.heading = 0;
+  u.placedAt = 0;
+  paintSticker(from, hoveredSticker === from);
+  paintSticker(to, hoveredSticker === to);
+  setTokenDamage(token, damageStageOf(to));
+  spawnStampPuff(to);
+  refreshElectric();
+  await landSquash(token);
+  await delay(STAMP_BEAT_MS);
+  inputLocked = false;
+  finishMove({ redeal: true });
+}
+
+// --- Bomb: arming and exploding -------------------------------------------------------
+// Click an unarmed Bomb to arm it. That is free: it does not use your turn.
+// When the turn comes back round to the player who armed it, it explodes: 1
+// damage to all 8 squares around it on the same face. A Bomb that is hit by an
+// attacker (or by another Bomb's blast) explodes at once, but only onto its 4
+// cardinal squares. The Bomb is taken off its square before it does any damage,
+// so two Bombs next to each other can never set each other off forever.
+
+function isUnarmedBomb(sticker) {
+  return !!sticker && sticker.userData.shape === "bomb" && sticker.userData.armedBy == null && !!sticker.userData.token;
+}
+
+/** Light a Bomb's fuse for `player`. Returns false when there is nothing to arm. */
+function armBomb(sticker, player = currentPlayer) {
+  if (!isUnarmedBomb(sticker)) return false;
+  sticker.userData.armedBy = player;
+  const token = sticker.userData.token;
+  setBombArmed(token, true);
+  markInput();
+  // A small pop so the click feels like it did something.
+  const start = performance.now();
+  function frame(now) {
+    if (sticker.userData.token !== token) return;
+    const u = Math.min(1, (now - start) / 240);
+    if (!token.userData.animating) token.scale.setScalar(1 + 0.16 * Math.sin(Math.PI * u));
+    if (u < 1) requestAnimationFrame(frame);
+    else if (!token.userData.animating) token.scale.setScalar(1);
+  }
+  requestAnimationFrame(frame);
+  if (particlesEnabled) {
+    stickerWorldPos(sticker, _partOrigin);
+    stickerWorldNormal(sticker, _partNormal);
+    spawnFlash(_partOrigin, _partNormal);
+    spawnBurst(_partOrigin, _partNormal, BOMB_ORANGE, { count: 8, speed: 1.2, gravity: 0, life: 0.35, size: 0.07 });
+  }
+  return true;
+}
+
+/** The squares around a Bomb on its own face: 4 cardinal, or all 8 when `all`. */
+function bombBlastSquares(sticker, all) {
+  rebuildAdjacency();
+  const cardinal = (cardNeighbors.get(sticker) || []).filter((nb) => sameFace(sticker, nb));
+  if (!all) return cardinal;
+  const diagonal = (diagNeighbors.get(sticker) || []).filter((nb) => sameFace(sticker, nb));
+  return [...cardinal, ...diagonal];
+}
+
+/** The Bomb is gone in a flash and a burst of dark and orange pieces. */
+function bombBurstVisual(sticker, token) {
+  return new Promise((resolve) => {
+    if (particlesEnabled) {
+      stickerWorldPos(sticker, _partOrigin);
+      stickerWorldNormal(sticker, _partNormal);
+      spawnFlash(_partOrigin, _partNormal);
+      spawnBurst(_partOrigin, _partNormal, BOMB_ORANGE, { count: 34, speed: 3.4, gravity: 5, life: 0.85, size: 0.2 });
+      spawnBurst(_partOrigin, _partNormal, BOMB_COLOR, { count: 16, speed: 2.6, gravity: 6, life: 0.7, size: 0.16 });
+      spawnDebris(_partOrigin, _partNormal, BOMB_COLOR);
+    }
+    if (!token) {
+      resolve();
+      return;
+    }
+    token.userData.animating = true;
+    setBombArmed(token, false);
+    const start = performance.now();
+    function frame(now) {
+      const u = Math.min(1, (now - start) / 320);
+      const e = 1 - (1 - u) * (1 - u);
+      token.scale.setScalar(1 + 0.7 * e);
+      token.rotation.z = u * 0.4;
+      setTokenOpacity(token, Math.max(0, 1 - u * u));
+      if (u < 1) requestAnimationFrame(frame);
+      else {
+        if (token.parent) token.parent.remove(token);
+        resolve();
+      }
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+/**
+ * A Bomb blast hitting `target`. A Square shield (empty, or with any shape
+ * inside) takes the whole blast and breaks: the shape inside is not hurt.
+ * Without a shield, any shape is destroyed completely in one go, even a
+ * 2-HP Tough shape; another Bomb goes off (onto its 4 cardinal squares).
+ * Resolves when the effects are done.
+ */
+function bombHit(target, source) {
+  flashSticker(target, BOMB_ORANGE, 300);
+  if (target.userData.shield) {
+    shakeToken(target.userData.shield, 220);
+    return breakShield(target);
+  }
+  if (!isOccupied(target) || target.userData.hp <= 0) return Promise.resolve();
+  if (target.userData.token) shakeToken(target.userData.token, 220);
+  target.userData.hp = 0;
+  if (target.userData.shape === "bomb") return explodeBomb(target, false);
+  return popDestroy(target);
+}
+
+/**
+ * Blow a Bomb up. `armed` = it was armed (8 squares around it); otherwise it was
+ * hit (4 cardinal squares). The Bomb leaves its square first. A Square shield
+ * around an armed Bomb stays behind.
+ */
+async function explodeBomb(sticker, armed) {
+  if (sticker.userData.shape !== "bomb") return;
+  const token = sticker.userData.token;
+  const targets = bombBlastSquares(sticker, armed);
+  sticker.userData.token = null;
+  sticker.userData.shape = null;
+  sticker.userData.owner = null;
+  sticker.userData.hp = 0;
+  sticker.userData.placedAt = 0;
+  sticker.userData.heading = 0;
+  sticker.userData.armedBy = null;
+  paintSticker(sticker, hoveredSticker === sticker);
+  refreshElectric();
+  const effects = [bombBurstVisual(sticker, token), ...targets.map((t) => bombHit(t, sticker))];
+  await Promise.all(effects);
+  refreshElectric();
+}
+
+/** The Bombs `player` has armed, oldest first. */
+function armedBombsOf(player) {
+  return stickers
+    .filter((s) => s.userData.shape === "bomb" && s.userData.armedBy === player && !!s.userData.token)
+    .sort((a, b) => a.userData.placedAt - b.userData.placedAt);
+}
+
+/** The start of `player`'s turn: every Bomb they armed explodes, one after the other. */
+async function runArmedBombs(player) {
+  rebuildBelts();
+  for (const bomb of armedBombsOf(player)) {
+    // Skip a Bomb that already went off in an earlier blast.
+    if (bomb.userData.shape !== "bomb" || bomb.userData.armedBy !== player) continue;
+    await explodeBomb(bomb, true);
+    await delay(ATTACK_PAUSE_MS);
+  }
+  rebuildBelts();
+  refreshElectric();
+}
+
 let placeCounter = 0; // grows with every placement; lower = survived longer
 let placeHeading = 0; // which way a Rotate shape (Triangle) will face when placed
 
@@ -2964,6 +4224,7 @@ function placeShape(sticker, shapeId, player, heading = 0, stamp = true) {
   sticker.userData.placedAt = ++placeCounter;
   sticker.userData.shape = shapeId;
   sticker.userData.hp = SHAPES[shapeId].hp;
+  sticker.userData.armedBy = null;
   paintSticker(sticker, hoveredSticker === sticker);
 
   if (sticker.userData.token) {
@@ -3075,6 +4336,7 @@ function clearStickerMark(sticker) {
   sticker.userData.hp = 0;
   sticker.userData.placedAt = 0;
   sticker.userData.heading = 0;
+  sticker.userData.armedBy = null;
   removeShield(sticker);
   paintSticker(sticker, hoveredSticker === sticker);
 }
@@ -3082,6 +4344,7 @@ function clearStickerMark(sticker) {
 function endTurn(options = {}) {
   const redeal = options.redeal === true;
   selectedShapeId = null;
+  dropHorseSelection();
   const fromPlayer = currentPlayer;
   currentPlayer = 1 - currentPlayer;
   if (redeal) dealOffer();
@@ -3113,6 +4376,7 @@ async function hideOffersForAttack() {
   const token = ++handToken; // cancels any slide still in progress
   const stillThis = () => token === handToken;
   selectedShapeId = null;
+  dropHorseSelection();
   handMoving = true;
   const fromTint = snapshotSpace();
   const toNeutral = (p) => lerpSpace(fromTint, SPACE_NEUTRAL, p);
@@ -3144,6 +4408,7 @@ function handOverTurnLook() {
   const token = ++handToken; // cancels any slide still in progress
   const stillThis = () => token === handToken;
   selectedShapeId = null;
+  dropHorseSelection();
   handMoving = true;
   const fromTint = snapshotSpace();
   const nextTint = SPACE_PLAYER[1 - currentPlayer];
@@ -3226,13 +4491,16 @@ async function turnIdleTriangles(player, only = null) {
 async function finishMove(options = {}) {
   if (inputLocked) return;
   inputLocked = true;
+  dropHorseSelection();
   hideGhost();
   hideUnderAttack();
   const victim = currentPlayer;
   const attacker = 1 - currentPlayer;
   const strikers = options.twistStrikers || null;
   const hasStrike = strikers !== null && hasPendingAttacks(attacker, victim, strikers);
-  if (!hasStrike && !hasPendingAttacks(victim, attacker)) {
+  // Bombs the next player armed go off at the start of their turn.
+  const bombsDue = armedBombsOf(attacker).length > 0;
+  if (!hasStrike && !bombsDue && !hasPendingAttacks(victim, attacker)) {
     // No attacks: the turn changes right away. Triangles that would have had
     // their turn in an attack phase still turn 90 degrees, smoothly, while
     // the turn changes (no black attack backdrop, no extra wait).
@@ -3253,6 +4521,7 @@ async function finishMove(options = {}) {
   if (hasStrike) await runAttackPhase(attacker, victim, strikers);
   else if (strikers !== null) await turnIdleTriangles(victim, strikers);
   await runAttackPhase(victim, attacker);
+  if (bombsDue) await runArmedBombs(attacker);
   await endTurn({ redeal: options.redeal === true });
   inputLocked = false;
 }
@@ -3437,7 +4706,11 @@ function setHovered(sticker, event) {
     if (hoveredSticker) paintSticker(hoveredSticker, true);
     updateGhost();
   }
-  const canPlace = selectedShapeId !== null && canPlaceShapeOn(hoveredSticker, selectedShapeId);
+  const canPlace =
+    (selectedShapeId !== null && canPlaceShapeOn(hoveredSticker, selectedShapeId)) ||
+    (horseSel !== null && !!hoveredSticker && horseSel.targets.includes(hoveredSticker)) ||
+    (horseSel === null && selectedShapeId === null && !inputLocked && isOwnHorse(hoveredSticker)) ||
+    (horseSel === null && selectedShapeId === null && !inputLocked && isUnarmedBomb(hoveredSticker));
   renderer.domElement.style.cursor = canPlace ? "pointer" : "default";
   updateUnderAttackLabel(sticker, event);
 }
@@ -3785,17 +5058,17 @@ function updateUnderAttackLabel(sticker, event) {
 }
 
 
-// --- Square details (Settings: "Square details", off by default) -------------
+// --- Square details (Settings: "Square details", on by default) -------------
 // When on, each square shows small markers for what is happening there:
 //  - under attack: a small crosshair in the color of the player whose attacker
 //    would hit it (one per attacking player).
 // There is no support mechanic in the game yet, so no "supported" marker.
 const SQUARE_DETAILS_KEY = "tictactoe2-square-details";
-let squareDetailsEnabled = false;
+let squareDetailsEnabled = true;
 try {
-  squareDetailsEnabled = localStorage.getItem(SQUARE_DETAILS_KEY) === "on";
+  squareDetailsEnabled = localStorage.getItem(SQUARE_DETAILS_KEY) !== "off";
 } catch (error) {
-  // Storage can be blocked; the default (off) is fine.
+  // Storage can be blocked; the default (on) is fine.
 }
 
 /** Which players have a live attacker aimed at this square (that could hit it). */
@@ -4791,50 +6064,74 @@ function popDestroy(sticker) {
       return;
     }
     spawnDestroyBurst(sticker);
-    token.userData.animating = true;
-    const start = performance.now();
-    const isCircle = token.userData.shapeId === "circle";
-    const duration = isCircle ? 360 : 280;
+    animateDestroyPop(token, () => {
+      clearStickerMark(sticker);
+      resolve();
+    });
+  });
+}
+
+/** The pop animation of a destroyed token (a Circle breaks into quarters). Calls `done` at the end. */
+function animateDestroyPop(token, done) {
+  token.userData.animating = true;
+  const start = performance.now();
+  const isCircle = token.userData.shapeId === "circle";
+  const duration = isCircle ? 360 : 280;
+  if (isCircle) {
+    // Breaking: the 4 quarters slide far apart sideways and fade away.
+    for (const name of ["tokenOutline", "tokenBody", "tokenCap"]) {
+      const part = token.getObjectByName(name);
+      if (part) part.visible = false;
+    }
+    const pieces = token.getObjectByName("splitPieces");
+    if (pieces) pieces.visible = true;
+    token.userData.splitAnim = (token.userData.splitAnim || 0) + 1;
+    token.userData.breakFrom = token.userData.splitOffset || 0;
+  }
+  function frame(now) {
+    const u = Math.min(1, (now - start) / duration);
     if (isCircle) {
-      // Breaking: the 4 quarters slide far apart sideways and fade away.
-      for (const name of ["tokenOutline", "tokenBody", "tokenCap"]) {
-        const part = token.getObjectByName(name);
-        if (part) part.visible = false;
-      }
-      const pieces = token.getObjectByName("splitPieces");
-      if (pieces) pieces.visible = true;
-      token.userData.splitAnim = (token.userData.splitAnim || 0) + 1;
-      token.userData.breakFrom = token.userData.splitOffset || 0;
+      const e = 1 - (1 - u) * (1 - u);
+      setCirclePieceOffset(token, token.userData.breakFrom + (SPLIT_BREAK - token.userData.breakFrom) * e);
+      setTokenOpacity(token, Math.max(0, 1 - u * u));
+    } else if (u < 0.28) {
+      token.scale.setScalar(1 + 0.35 * (u / 0.28));
+    } else {
+      const v = (u - 0.28) / 0.72;
+      token.scale.setScalar(Math.max(0.001, 1.35 * (1 - v) * (1 - v)));
+      token.rotation.z = v * 0.6;
     }
-    function frame(now) {
-      const u = Math.min(1, (now - start) / duration);
-      if (isCircle) {
-        const e = 1 - (1 - u) * (1 - u);
-        setCirclePieceOffset(token, token.userData.breakFrom + (SPLIT_BREAK - token.userData.breakFrom) * e);
-        setTokenOpacity(token, Math.max(0, 1 - u * u));
-        if (u < 1) requestAnimationFrame(frame);
-        else {
-          clearStickerMark(sticker);
-          resolve();
-        }
-        return;
-      }
-      if (u < 0.28) {
-        const s = 1 + 0.35 * (u / 0.28);
-        token.scale.setScalar(s);
-      } else {
-        const v = (u - 0.28) / 0.72;
-        const s = Math.max(0.001, 1.35 * (1 - v) * (1 - v));
-        token.scale.setScalar(s);
-        token.rotation.z = v * 0.6;
-      }
-      if (u < 1) requestAnimationFrame(frame);
-      else {
-        clearStickerMark(sticker);
-        resolve();
-      }
+    if (u < 1) requestAnimationFrame(frame);
+    else done();
+  }
+  requestAnimationFrame(frame);
+}
+
+/**
+ * Destroy the shape on `sticker` but free the square at once (the Horse is about
+ * to land there). The old mesh plays its pop on its own and is removed at the end.
+ */
+function popDestroyDetached(sticker) {
+  return new Promise((resolve) => {
+    const token = sticker.userData.token;
+    spawnDestroyBurst(sticker);
+    sticker.userData.token = null;
+    sticker.userData.owner = null;
+    sticker.userData.shape = null;
+    sticker.userData.hp = 0;
+    sticker.userData.placedAt = 0;
+    sticker.userData.heading = 0;
+    sticker.userData.armedBy = null;
+    paintSticker(sticker, hoveredSticker === sticker);
+    refreshElectric();
+    if (!token) {
+      resolve();
+      return;
     }
-    requestAnimationFrame(frame);
+    animateDestroyPop(token, () => {
+      if (token.parent) token.parent.remove(token);
+      resolve();
+    });
   });
 }
 
@@ -4907,7 +6204,9 @@ function animateAttacker(attacker, victimPlayer) {
         }
         target.userData.hp -= 1;
         if (target.userData.hp <= 0) {
-          pending.push(popDestroy(target));
+          // A Bomb that is hit explodes onto its 4 cardinal squares instead of just popping.
+          if (target.userData.shape === "bomb") pending.push(explodeBomb(target, false));
+          else pending.push(popDestroy(target));
         } else {
           if (target.userData.token) {
             setTokenDamage(target.userData.token, damageStageOf(target));
@@ -5145,6 +6444,7 @@ function computeTwist(cubie, normal, dragX, dragY) {
  */
 function startTwist(twist) {
   setHovered(null); // no hover tint or ghost while turning
+  hideJumpOutlines(); // the jump squares come back if the turn springs back
   const pivot = new THREE.Group();
   cubeGroup.add(pivot);
   for (const cubie of twist.cubies) pivot.attach(cubie);
@@ -5239,6 +6539,7 @@ function finishTwist(commit) {
   if (!commit) {
     // Sprang back: nothing moved, so just show the ranges and rows again.
     refreshElectric();
+    showJumpOutlines(); // a picked-up Horse still has its jump squares
   }
   if (commit) {
     refreshStickers();
@@ -5498,7 +6799,15 @@ renderer.domElement.addEventListener("pointerup", (event) => {
   }
   // No input while a layer is turning or an attack is playing, and
   // nothing to place without a card.
-  if (inputLocked || activeTwist !== null || selectedShapeId === null) return;
+  if (inputLocked || activeTwist !== null) return;
+  // Your own Horse (pick it up), or one of its jump squares (jump there).
+  if (handleHorseClick(sticker)) return;
+  // A click on an unarmed Bomb arms it. That is free: no turn is used.
+  if (selectedShapeId === null && isUnarmedBomb(sticker)) {
+    armBomb(sticker);
+    return;
+  }
+  if (selectedShapeId === null) return;
   // Normal shapes need a square without a shape (an empty shield is fine);
   // the Square shield needs a square without a shield. A press that only hit
   // a cubie body cannot place anything.
@@ -5554,16 +6863,25 @@ const PLAYABLE_SIZES = [3]; // step 2 adds the others
 const OFFER_MIN = 1;
 const STYLE_IDS = ["rubik", "classic", "mono"];
 const STYLE_NAMES = { rubik: "Rubik", classic: "Classic", mono: "Monochrome" };
+// Shape list defaults, applied on every page load / tab refresh: only
+// Circle, Plus, Cross and Triangle start ON. Every other shape (Square, and
+// any shape added later) starts OFF. Players can still toggle shapes during
+// the visit; a refresh goes back to these defaults.
+const DEFAULT_ON_SHAPES = ["circle", "plus", "cross", "triangle"];
+function defaultBlockedShapes() {
+  return SHAPE_IDS.filter((id) => !DEFAULT_ON_SHAPES.includes(id));
+}
+
 const DEFAULT_SETUP = {
   size: 3,
   style: "rubik",
   colors: DEFAULT_PLAYER_HEX.slice(),
   offers: 3,
-  blocked: [],
+  blocked: defaultBlockedShapes(),
 };
 
 function sanitizeSetup(raw) {
-  const out = { ...DEFAULT_SETUP, colors: DEFAULT_PLAYER_HEX.slice(), blocked: [] };
+  const out = { ...DEFAULT_SETUP, colors: DEFAULT_PLAYER_HEX.slice(), blocked: defaultBlockedShapes() };
   if (!raw || typeof raw !== "object") return out;
   // Only 3 is playable until step 2; other saved sizes fall back to 3.
   out.size = 3;
@@ -5590,10 +6908,8 @@ function sanitizeSetup(raw) {
     }
     out.colors = next;
   }
-  if (Array.isArray(raw.blocked)) {
-    const blocked = raw.blocked.filter((id) => SHAPE_IDS.includes(id));
-    if (blocked.length < SHAPE_IDS.length) out.blocked = [...new Set(blocked)];
-  }
+  // The saved Shape list is not restored: every page load starts from the
+  // Shape list defaults above.
   // "all" stays "all". A number is clamped to 1..allowed (old 1–7 values migrate this way).
   out.offers = clampOffers(raw.offers, out.blocked);
   return out;
@@ -5688,6 +7004,7 @@ function applySetupVisuals() {
 
 /** Begin a fresh game with the saved Setup choices. */
 function startGame() {
+  dropHorseSelection(); // take the jump outlines off the old cube first
   handToken += 1; // cancels any card slide still running from an earlier game
   cubeSize = PLAYABLE_SIZES.includes(setup.size) ? setup.size : 3;
   offerCount = resolvedOffers();
@@ -5702,6 +7019,7 @@ function startGame() {
   refreshElectric();
   currentPlayer = 0;
   selectedShapeId = null;
+  dropHorseSelection();
   placeHeading = 0;
   inputLocked = false;
   hoveredSticker = null;
@@ -5725,6 +7043,7 @@ function leaveToTitle() {
   if (inputLocked) return;
   handToken += 1;
   selectedShapeId = null;
+  dropHorseSelection();
   currentPlayer = 0;
   hoveredSticker = null;
   hideGhost();
@@ -5963,6 +7282,8 @@ function animate() {
   updateElectricFx(time);
   updateParticles(dt);
   updateDebris(dt);
+  updateJumpOutlines(time);
+  updateBombTokens(time);
   placeSpaceHalo();
   renderer.render(scene, camera);
 }
@@ -6062,6 +7383,30 @@ if (new URLSearchParams(location.search).has("test")) {
     renderHand,
     placeShape,
     finishMove,
+    horseJumpTargets,
+    isHorseCapture,
+    selectHorse,
+    jumpHorse,
+    isOwnHorse,
+    dealWeightOf,
+    get horseSelection() {
+      return horseSel;
+    },
+    placeShield,
+    armBomb,
+    explodeBomb,
+    armedBombsOf,
+    isUnarmedBomb,
+    runArmedBombs,
+    bombBlastSquares,
+    get bombTokenCount() {
+      let n = 0;
+      for (const t of bombTokens) if (t.parent) n++;
+      return n;
+    },
+    jumpOutlineCount() {
+      return jumpOutlines.length;
+    },
     // Test helper: turn the layer at `layer` (-1, 0, 1) around axis "x", "y" or "z"
     // by +90 (direction 1) or -90 degrees, the same way a committed drag does.
     commitTwist(axisName, layer, direction = 1, angle = Math.PI / 2) {

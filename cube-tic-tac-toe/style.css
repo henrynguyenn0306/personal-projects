@@ -221,7 +221,9 @@ canvas {
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  min-height: 52px;
+  gap: 4px;
+  /* Room for the tag icons + the ability text above the ring. */
+  min-height: 80px;
   margin-bottom: 6px;
   opacity: 0;
   pointer-events: none;
@@ -365,6 +367,11 @@ canvas {
 
 .shape-card-title .tag-chip {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+/* Offer cards: the tag icons sit right above the ability description. */
+.shape-card-meta .tag-chip-row {
+  gap: 3px;
 }
 
 /* In game, the offer cards show only the tag's logo: no badge box. */
