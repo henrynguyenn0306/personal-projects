@@ -4595,17 +4595,25 @@ function spawnDestroyBurst(sticker) {
 }
 
 // --- Destroy debris (small tumbling chunks, pooled) ---------------------------
-// When a shape is destroyed, a few little 3D chunks in its color drift slowly
-// outward, tumbling, then fade away. A few tiny bits linger a bit longer.
-// The chunks live in a pool made once (like the particles), so nothing is
+// When a shape is destroyed (or a Square shield breaks), little 3D pieces in
+// its color break off and drift slowly out into space, like a weightless
+// breakup: medium chunks, small jagged chunks and tiny tumbling shards.
+// Very low drag, so they keep coasting gently away instead of stopping next
+// to the cube, and they fade out smoothly near the end of their life.
+// The pieces live in a pool made once (like the particles), so nothing is
 // created or thrown away during play. They run on their own clock inside
 // updateDebris, so the attack phase never waits for them.
-const DEBRIS_POOL_SIZE = 60;
-const DEBRIS_DRAG = 2.2; // how fast the chunks slow down (per second)
+const DEBRIS_POOL_SIZE = 150;
+const DEBRIS_DRAG = 0.22; // very low: the pieces keep coasting slowly (per second)
 const debrisGroup = new THREE.Group();
 scene.add(debrisGroup);
 const debrisPool = [];
-const _debrisGeoms = [new THREE.TetrahedronGeometry(1), new THREE.BoxGeometry(1.2, 0.8, 0.6)];
+// 0: chunk (tetrahedron), 1: slab, 2: small jagged shard (stretched tetrahedron)
+const _debrisGeoms = [
+  new THREE.TetrahedronGeometry(1),
+  new THREE.BoxGeometry(1.2, 0.8, 0.6),
+  new THREE.TetrahedronGeometry(1).scale(0.55, 1.5, 0.7),
+];
 
 function initDebrisPool() {
   for (let i = 0; i < DEBRIS_POOL_SIZE; i++) {
@@ -4638,9 +4646,11 @@ function clearDebris() {
 }
 
 /**
- * Chunks of a destroyed shape at `origin`, drifting out along and off the
- * face (`normal`) in `color`. Big chunks are ~1 to 1.5 s; tiny bits last longer
- * and barely move.
+ * Pieces of a destroyed shape at `origin`, drifting out along and off the
+ * face (`normal`) in `color`. Three kinds per breakup:
+ *   medium chunks (7), small jagged chunks (11), tiny shards (8) = 26 pieces.
+ * Medium and small pieces last ~2.5 to 3.6 s; tiny shards drift a bit longer,
+ * ~3.2 to 4.0 s. All fade smoothly over the last ~35% of their life.
  */
 function spawnDebris(origin, normal, color) {
   _partNormal.copy(normal).normalize();
@@ -4649,30 +4659,48 @@ function spawnDebris(origin, normal, color) {
   _partTangent.cross(_partNormal).normalize();
   _partBitangent.crossVectors(_partNormal, _partTangent).normalize();
 
-  const chunks = 10;
-  const bits = 5;
-  for (let i = 0; i < chunks + bits; i++) {
+  const medium = 7;
+  const small = 11;
+  const tiny = 8;
+  const total = medium + small + tiny;
+  for (let i = 0; i < total; i++) {
     const d = debrisPool.find((item) => !item.active);
     if (!d) return;
-    const tiny = i >= chunks;
+    const kind = i < medium ? 0 : i < medium + small ? 1 : 2;
     const angle = Math.random() * Math.PI * 2;
-    const out = tiny ? 0.1 + Math.random() * 0.25 : 0.4 + Math.random() * 0.6;
-    const lift = tiny ? 0.05 + Math.random() * 0.15 : 0.15 + Math.random() * 0.45;
+    // Sideways speed and outward lift off the face (units per second).
+    let out, lift;
+    if (kind === 0) {
+      out = 0.35 + Math.random() * 0.35;
+      lift = 0.25 + Math.random() * 0.3;
+    } else if (kind === 1) {
+      out = 0.45 + Math.random() * 0.45;
+      lift = 0.25 + Math.random() * 0.35;
+    } else {
+      out = 0.55 + Math.random() * 0.55;
+      lift = 0.3 + Math.random() * 0.4;
+    }
     d.vel
       .copy(_partTangent)
       .multiplyScalar(Math.cos(angle) * out)
       .addScaledVector(_partBitangent, Math.sin(angle) * out)
       .addScaledVector(_partNormal, lift);
-    d.drag = tiny ? DEBRIS_DRAG * 1.5 : DEBRIS_DRAG;
-    d.maxLife = tiny ? 1.5 + Math.random() * 0.4 : 1 + Math.random() * 0.5;
+    d.drag = DEBRIS_DRAG;
+    if (kind === 0) d.maxLife = 2.6 + Math.random() * 0.8;
+    else if (kind === 1) d.maxLife = 2.5 + Math.random() * 1.0;
+    else d.maxLife = 3.2 + Math.random() * 0.8;
     d.life = d.maxLife;
-    d.baseScale = tiny ? 0.03 + Math.random() * 0.02 : 0.07 + Math.random() * 0.06;
-    d.spin.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(tiny ? 6 : 9);
+    if (kind === 0) d.baseScale = 0.075 + Math.random() * 0.035;
+    else if (kind === 1) d.baseScale = 0.045 + Math.random() * 0.025;
+    else d.baseScale = 0.022 + Math.random() * 0.016;
+    // Slow tumbling in space.
+    d.spin.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(kind === 2 ? 3.2 : 2.2);
+    d.mesh.geometry = _debrisGeoms[kind === 0 ? i % 2 : kind === 1 ? 2 : i % 2];
     d.mesh.position.copy(origin).addScaledVector(_partNormal, 0.1);
     d.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
     d.mesh.scale.setScalar(d.baseScale);
-    // Mostly the shape's color; some a little darker.
-    d.mesh.material.color.copy(color).multiplyScalar(Math.random() < 0.35 ? 0.7 : 1);
+    // Mostly the shape's color; some pieces a darker shade, like the outline.
+    d.mesh.material.color.copy(color).multiplyScalar(Math.random() < 0.35 ? 0.6 : 1);
     d.mesh.material.opacity = 1;
     d.mesh.visible = true;
     d.active = true;
@@ -4688,14 +4716,14 @@ function updateDebris(dt) {
       d.mesh.visible = false;
       continue;
     }
-    d.vel.multiplyScalar(Math.exp(-d.drag * dt)); // gentle slowdown
+    d.vel.multiplyScalar(Math.exp(-d.drag * dt)); // almost no slowdown: weightless drift
     d.mesh.position.addScaledVector(d.vel, dt);
     d.mesh.rotation.x += d.spin.x * dt;
     d.mesh.rotation.y += d.spin.y * dt;
     d.mesh.rotation.z += d.spin.z * dt;
     const u = d.life / d.maxLife;
-    d.mesh.material.opacity = Math.min(1, u / 0.5); // solid at first, fades over the last half
-    d.mesh.scale.setScalar(d.baseScale * (0.6 + 0.4 * u));
+    d.mesh.material.opacity = Math.min(1, u / 0.35); // solid at first, fades over the last ~35%
+    d.mesh.scale.setScalar(d.baseScale);
   }
 }
 
