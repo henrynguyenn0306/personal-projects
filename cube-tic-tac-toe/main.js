@@ -130,8 +130,22 @@ try {
 const WHEEL_ORBIT_MAX_PX = 40; // biggest wheel step we orbit by (a mouse notch is ~100)
 const PINCH_ZOOM_PER_PX = 0.01; // pinch: zoom factor is exp(deltaY * this)
 const PINCH_MAX_PX = 50; // biggest pinch step we zoom by
-const LOOK_MIN_DISTANCE = 3.6;
-const LOOK_MAX_DISTANCE = 16;
+const LOOK_MIN_DISTANCE_3 = 3.6;
+const LOOK_MAX_DISTANCE_3 = 16;
+// Zoom limits scale with the cube size (N / 3), so a 2x2 is not tiny and a 5x5 fits.
+let LOOK_MIN_DISTANCE = LOOK_MIN_DISTANCE_3;
+let LOOK_MAX_DISTANCE = LOOK_MAX_DISTANCE_3;
+function sizeScale() {
+  return cubeSize / 3;
+}
+/** Reframe the camera for the current cube size. */
+function applySizeCamera() {
+  const k = sizeScale();
+  LOOK_MIN_DISTANCE = LOOK_MIN_DISTANCE_3 * k;
+  LOOK_MAX_DISTANCE = LOOK_MAX_DISTANCE_3 * k;
+  lookDistance = START_EYE.length() * k;
+  applyCameraPose();
+}
 
 // 2.5D token size: a short, chunky piece standing just off the sticker.
 const SHAPE_FOOTPRINT = 0.54; // overall width of a plus/cross/disc
@@ -142,6 +156,9 @@ const SHAPE_OUTLINE = 0.026; // black cartoon outline thickness
 let offerCount = 3; // offer cards per turn (Setup: 1 to the number of allowed shapes)
 const blockedShapes = new Set(); // shapes the Shape list has blocked
 const SHAPE_IDS = ["circle", "plus", "cross", "triangle", "square", "horse", "bomb"];
+// The shapes that are in play, in Shape list order (Square sits at the bottom).
+// Hidden shapes (the Bomb) keep all their code but never show up or get dealt.
+const ACTIVE_SHAPE_IDS = ["circle", "plus", "cross", "triangle", "horse", "square", "flag", "beacon", "diamond"];
 
 // How likely a shape is to be dealt compared with a normal one. Shapes with the
 // Rare tag are dealt less often.
@@ -181,8 +198,8 @@ const SHAPES = {
   square: {
     id: "square",
     name: "Square",
-    tags: ["Neutral", "Supportive"],
-    ability: "Protects the shape inside it.",
+    tags: ["Attacker"],
+    ability: "Attack an adjacent shape",
     hp: 1,
   },
   horse: {
@@ -192,10 +209,32 @@ const SHAPES = {
     ability: "Can use your turn to jump in an L shape, or onto a 1-HP opponent shape to destroy it",
     hp: 1,
   },
+  flag: {
+    id: "flag",
+    name: "Flag",
+    tags: ["Rare", "Supporter"],
+    ability: "Protects 4 straight adjacent friendly shapes for 1 hit each turn",
+    hp: 1,
+  },
+  beacon: {
+    id: "beacon",
+    name: "Beacon",
+    tags: ["Rare", "Supporter"],
+    ability: "Protects 4 diagonal adjacent friendly shapes for 1 hit each turn",
+    hp: 1,
+  },
+  diamond: {
+    id: "diamond",
+    name: "Diamond",
+    tags: ["Rare", "Slow", "Attacker", "Rotate"],
+    ability: "Attacks the nearest enemy in front or behind, wrapping around",
+    hp: 1,
+  },
   bomb: {
     id: "bomb",
     name: "Bomb",
-    tags: ["Neutral"],
+    hidden: true, // kept in the code, but not in the Shape list, offers or play
+    tags: [],
     ability:
       "Click on it to arm and explode on your next turn, destroying all adjacent shapes. But only destroy on 4 cardinal squares when got attacked",
     hp: 1,
@@ -283,8 +322,19 @@ function isRotatableShape(shapeId) {
 }
 
 /** Does this shape skip own-square paint and electric rows? (the Neutral tag) */
+// No active shape carries the Neutral tag any more: every shape marks its square.
 function isNeutralShape(shapeId) {
   return (SHAPES[shapeId]?.tags || []).includes("Neutral");
+}
+
+/** A Slow shape (the Square): its ability works every second attack turn. */
+function isSlowShape(shapeId) {
+  return (SHAPES[shapeId]?.tags || []).includes("Slow");
+}
+
+/** Is this shape out of play (kept in the code only)? */
+function isHiddenShape(shapeId) {
+  return !!(SHAPES[shapeId] && SHAPES[shapeId].hidden);
 }
 
 /** Fill color for a token or 2D icon: mid grey for Neutral, else the player color. */
@@ -313,7 +363,7 @@ function isOccupied(sticker) {
  */
 function canPlaceShapeOn(sticker, shapeId) {
   if (!sticker) return false;
-  if (shapeId === "square") return !sticker.userData.shield;
+  // The Square is a normal shape now: it goes on an empty square only.
   return !isOccupied(sticker);
 }
 
@@ -343,6 +393,8 @@ const TAG_ICONS = {
     '<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(0 1.1)"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M7 3.4h10v2.4c0 2.2-2.2 3.8-5 5.1 2.8 1.3 5 2.9 5 5.1v2.4H7v-2.4c0-2.2 2.2-3.8 5-5.1-2.8-1.3-5-2.9-5-5.1V3.4z"/></g></svg>',
   Rotate:
     '<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(-0.1 0.22)"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M19.4 12a7.4 7.4 0 1 1-2.3-5.4"/><path fill="currentColor" d="M17.1 3.2 20.6 8l-5.3-.2 1.8-4.6z"/></g></svg>',
+  Supporter:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.4 20 5.3v5.6c0 5-3.4 8.9-8 10.7-4.6-1.8-8-5.7-8-10.7V5.3l8-2.9z"/><path fill="#fff7e8" d="M12 6.6v9.2M8.2 10.2h7.6" stroke="#fff7e8" stroke-width="2.2" stroke-linecap="round"/></svg>',
   Supportive:
     '<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(-1.12 1.02)"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M18 2.2v6M15 5.2h6"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M7.8 11.2V7.6a1.3 1.3 0 0 1 2.6 0v3.6m0-.4V6.8a1.3 1.3 0 0 1 2.6 0V11m0-.2V7.8a1.3 1.3 0 0 1 2.6 0V12m0 0v-1.2a1.2 1.2 0 0 1 2.3.5V14c0 3-2.2 5.6-6.4 5.8-3.1.2-6.3-1.5-6.3-5v-5a1.4 1.4 0 0 1 2.8 0v3.4"/></g></svg>',
 };
@@ -388,8 +440,9 @@ const TAG_TEXT = {
   Neutral: "Won\u2019t mark its square for you",
   Tough: "Can tank more than 1 hit",
   Attacker: "Attack the Opponent\u2019s shapes after the Opponent\u2019s turn finished",
-  Slow: "Ability activates on the second turn",
+  Slow: "Ability activates every second turn",
   Rotate: "Can rotate the shape to change its direction facing before placing",
+  Supporter: "Protects your other shapes",
   Supportive: "Support your other shapes",
 };
 
@@ -422,7 +475,7 @@ function tagChipRow(shape) {
 }
 
 // The order the tags are explained in the info legend (Shape list window).
-const TAG_LEGEND_ORDER = ["Attacker", "Tough", "Neutral", "Rotate", "Rare", "Slow", "Supportive"];
+const TAG_LEGEND_ORDER = ["Attacker", "Tough", "Rotate", "Rare", "Slow", "Supporter"];
 
 /** The legend: each tag's icon, its name, and what it means. */
 function buildTagLegend(container) {
@@ -901,7 +954,7 @@ function placeSpaceHalo() {
   dir.normalize();
   // The cube's corners are about 2.6 units from the center; 6 units back
   // is safely behind every cubie, including a layer mid-twist.
-  spaceHalo.position.copy(lookTarget).addScaledVector(dir, -6);
+  spaceHalo.position.copy(lookTarget).addScaledVector(dir, -6 * sizeScale());
 }
 
 // --- Starfield --------------------------------------------------------------
@@ -976,6 +1029,7 @@ let lookAzimuth = Math.atan2(START_EYE.x, START_EYE.z); // yaw
 let lookElevation = Math.asin(START_EYE.y / START_EYE.length()); // pitch, not clamped
 let lookDistance = START_EYE.length();
 let lookDragging = false;
+let winCameraLocked = false; // the win film moves the camera by itself
 
 const clampNumber = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -999,6 +1053,7 @@ function applyCameraPose() {
  * to the right; positive `turnDown` makes the front move down.
  */
 function orbitCameraBy(turnRight, turnDown) {
+  if (winCameraLocked) return;
   lookAzimuth -= turnRight;
   lookElevation += turnDown;
   applyCameraPose();
@@ -1012,6 +1067,7 @@ function lookByPixels(dx, dy) {
 
 /** Zoom the camera in/out by a factor (below 1 = closer), within the limits. */
 function zoomCameraBy(factor) {
+  if (winCameraLocked) return;
   lookDistance = clampNumber(lookDistance * factor, LOOK_MIN_DISTANCE, LOOK_MAX_DISTANCE);
   applyCameraPose();
 }
@@ -1019,7 +1075,9 @@ function zoomCameraBy(factor) {
 function resetLook() {
   lookAzimuth = Math.atan2(START_EYE.x, START_EYE.z);
   lookElevation = Math.asin(START_EYE.y / START_EYE.length());
-  lookDistance = START_EYE.length();
+  lookDistance = START_EYE.length() * sizeScale();
+  LOOK_MIN_DISTANCE = LOOK_MIN_DISTANCE_3 * sizeScale();
+  LOOK_MAX_DISTANCE = LOOK_MAX_DISTANCE_3 * sizeScale();
   lookDragging = false;
   applyCameraPose();
 }
@@ -1348,15 +1406,35 @@ function markKeyOf(sticker) {
 let cubeSize = 3;
 
 /**
+ * Cubie grid coordinates are i - (N - 1) / 2: integers on odd sizes, half-integers
+ * (+-0.5, +-1.5) on even sizes. Snap a coordinate (in cubie pitches) to that grid.
+ */
+function snapGridCoord(c) {
+  const half = (cubeSize - 1) / 2;
+  return Math.round(c + half) - half;
+}
+/** Snap a world position component to the cubie grid. */
+function snapGridPos(v) {
+  return snapGridCoord(v / SPACING) * SPACING;
+}
+
+/**
  * Remove every cubie and sticker from a cube group. Cloned sticker materials
  * are disposed; shared textures and the body material are kept.
  */
 function clearCubeGroup(group, cubies, stickerList) {
   for (const sticker of stickerList) {
     if (sticker.userData.token && sticker.userData.token.parent) {
-      sticker.userData.token.parent.remove(sticker.userData.token);
+      const token = sticker.userData.token;
+      token.parent.remove(token);
+      // Free the token's GPU geometry (some are made per token). A shared one
+      // is simply uploaded again the next time it is drawn.
+      token.traverse((part) => {
+        if (part.geometry) part.geometry.dispose();
+      });
     }
     removeShield(sticker);
+    removeProtectAura(sticker);
     if (sticker.material && sticker.material !== stickerMaterial) {
       sticker.material.dispose();
     }
@@ -1405,13 +1483,18 @@ function decorateMenuCube(_group, _stickers, _cubies) {
  * Build the title/setup showcase cube. Always 3x3x3, at the world origin.
  * Always Rubik (the chosen cube color only applies to the game cube).
  */
+let MENU_CUBE_RADIUS = Math.sqrt(3) * 1.5 * 1.01;
+let menuCubeSize = 3; // size of the spinning menu cube
 function buildMenuCube() {
   clearCubeGroup(menuCubeGroup, menuCubies, menuStickers);
   menuCubeGroup.position.set(0, 0, 0);
   menuCubeGroup.rotation.set(0, 0, 0);
   menuCubeGroup.quaternion.identity();
   menuCubeGroup.scale.set(1, 1, 1);
-  fillCubeGroup(menuCubeGroup, menuCubies, menuStickers, 3);
+  // setup is declared later in the file, so the very first build uses the default 3.
+  cubeSize = menuCubeSize;
+  fillCubeGroup(menuCubeGroup, menuCubies, menuStickers, cubeSize);
+  MENU_CUBE_RADIUS = Math.sqrt(3) * (cubeSize * SPACING) / 2 * 1.01;
   // A slight, fixed lean (a roll about the view axis). The cube also spins
   // slowly around the vertical axis; applyMenuCubePose keeps both together.
   applyMenuCubePose();
@@ -1557,21 +1640,23 @@ function faceRowCol(face, i, j, k) {
   // Vertical faces: "up" on the face is world +Y, so row 0 is the top cubies.
   // Top face: look down from above, with the front of the cube at the bottom.
   // Bottom face: look up from below, with the front of the cube at the top.
+  // Grid coordinates run from -h to +h, h = (N - 1) / 2 (half-integers on even N).
+  const h = (cubeSize - 1) / 2;
   switch (face) {
     case "front":
-      return { row: 1 - j, col: i + 1 };
+      return { row: h - j, col: i + h };
     case "back":
-      return { row: 1 - j, col: 1 - i };
+      return { row: h - j, col: h - i };
     case "right":
-      return { row: 1 - j, col: 1 - k };
+      return { row: h - j, col: h - k };
     case "left":
-      return { row: 1 - j, col: k + 1 };
+      return { row: h - j, col: k + h };
     case "top":
-      return { row: k + 1, col: i + 1 };
+      return { row: k + h, col: i + h };
     case "bottom":
-      return { row: 1 - k, col: i + 1 };
+      return { row: h - k, col: i + h };
     default:
-      return { row: 1, col: 1 };
+      return { row: h, col: h };
   }
 }
 
@@ -1825,7 +1910,6 @@ function titleFreeRect() {
 
 // The showcase cube's outer corners (cubies reach 1.5 from the center). Every
 // orientation of the spinning, tilted cube stays inside the sphere through them.
-const MENU_CUBE_RADIUS = Math.sqrt(3) * 1.5 * 1.01;
 
 /**
  * Title: shrink the showcase cube (never enlarge it past its normal size) so
@@ -1941,6 +2025,7 @@ let selectedShapeId = null;
 // picked by clicking one of your own Horses; the squares it can jump to get a
 // small outline. Only one of this and selectedShapeId is active at a time.
 let horseSel = null;
+let backgroundPress = null; // left press on empty space outside the cube
 // The square under the pointer, or null (used for the hover tint and the ghost).
 let hoveredSticker = null;
 // The layer that is picked up or turning right now, or null. While it is set,
@@ -1956,8 +2041,8 @@ const handEl = document.getElementById("hand");
 const underAttackEl = document.getElementById("under-attack");
 
 function allowedShapeIds() {
-  const allowed = SHAPE_IDS.filter((id) => !blockedShapes.has(id));
-  return allowed.length > 0 ? allowed : SHAPE_IDS.slice();
+  const allowed = ACTIVE_SHAPE_IDS.filter((id) => !blockedShapes.has(id));
+  return allowed.length > 0 ? allowed : ACTIVE_SHAPE_IDS.slice();
 }
 
 function shuffled(list) {
@@ -1980,6 +2065,8 @@ function dealNewOffer(fixed = null) {
   if (fixed && fixed.length) return fixed.slice();
   const allowed = allowedShapeIds();
   const count = Math.min(offerCount, allowed.length);
+  // Offer "All": every allowed shape, in the fixed Shape list order, never shuffled.
+  if (count >= allowed.length) return allowed.slice();
   // Pick `count` different shapes at random. A shape's chance is its deal
   // weight (Rare shapes have less), and each pick is taken out of the pool.
   const pool = allowed.slice();
@@ -2135,10 +2222,10 @@ function cardShapePath(ctx, shapeId, f) {
     ctx.moveTo((f / 2) * RING_INNER, 0);
     ctx.arc(0, 0, (f / 2) * RING_INNER, 0, Math.PI * 2, true);
   } else if (shapeId === "square") {
-    // The Square shield: a hollow rounded-square frame, like the shield on the cube.
-    const s = f * 0.96;
-    const r = s * 0.12;
-    const h = s / 2;
+    // The Square: a full solid rounded square with the same dark outline as the other shapes.
+    const side = f * 0.86;
+    const r = side * 0.12;
+    const h = side / 2;
     ctx.moveTo(-h + r, -h);
     ctx.lineTo(h - r, -h);
     ctx.quadraticCurveTo(h, -h, h, -h + r);
@@ -2149,19 +2236,42 @@ function cardShapePath(ctx, shapeId, f) {
     ctx.lineTo(-h, -h + r);
     ctx.quadraticCurveTo(-h, -h, -h + r, -h);
     ctx.closePath();
-    // Hollow inside (the hole goes the other way round).
-    const hi = s * 0.34;
-    const ri = s * 0.08;
-    ctx.moveTo(-hi + ri, -hi);
-    ctx.lineTo(-hi, -hi + ri);
-    ctx.lineTo(-hi, hi - ri);
-    ctx.quadraticCurveTo(-hi, hi, -hi + ri, hi);
-    ctx.lineTo(hi - ri, hi);
-    ctx.quadraticCurveTo(hi, hi, hi, hi - ri);
-    ctx.lineTo(hi, -hi + ri);
-    ctx.quadraticCurveTo(hi, -hi, hi - ri, -hi);
-    ctx.lineTo(-hi + ri, -hi);
-    ctx.quadraticCurveTo(-hi, -hi, -hi, -hi + ri);
+  } else if (shapeId === "flag") {
+    // Classic Minesweeper flag: two-step base, tall pole, triangular pennant to the right.
+    ctx.rect(-0.42 * f, 0.36 * f, 0.62 * f, 0.12 * f);
+    ctx.rect(-0.31 * f, 0.25 * f, 0.4 * f, 0.12 * f);
+    ctx.rect(-0.15 * f, -0.48 * f, 0.07 * f, 0.75 * f);
+    ctx.moveTo(-0.08 * f, -0.48 * f);
+    ctx.lineTo(0.44 * f, -0.27 * f);
+    ctx.lineTo(-0.08 * f, -0.06 * f);
+    ctx.closePath();
+  } else if (shapeId === "beacon") {
+    // Chess Bishop silhouette: finial orb, mitered head with a diagonal slit,
+    // collar, tapered waist and a stepped pedestal.
+    ctx.moveTo(0, -0.52 * f);
+    ctx.bezierCurveTo(0.07 * f, -0.52 * f, 0.07 * f, -0.42 * f, 0, -0.42 * f);
+    ctx.bezierCurveTo(-0.07 * f, -0.42 * f, -0.07 * f, -0.52 * f, 0, -0.52 * f);
+    ctx.closePath();
+    ctx.moveTo(0, -0.41 * f);
+    ctx.bezierCurveTo(0.17 * f, -0.36 * f, 0.2 * f, -0.2 * f, 0.1 * f, -0.1 * f);
+    ctx.lineTo(-0.1 * f, -0.1 * f);
+    ctx.bezierCurveTo(-0.2 * f, -0.2 * f, -0.17 * f, -0.36 * f, 0, -0.41 * f);
+    ctx.closePath();
+    ctx.rect(-0.16 * f, -0.09 * f, 0.32 * f, 0.06 * f);
+    ctx.moveTo(-0.08 * f, -0.02 * f);
+    ctx.bezierCurveTo(-0.08 * f, 0.1 * f, -0.13 * f, 0.18 * f, -0.2 * f, 0.26 * f);
+    ctx.lineTo(0.2 * f, 0.26 * f);
+    ctx.bezierCurveTo(0.13 * f, 0.18 * f, 0.08 * f, 0.1 * f, 0.08 * f, -0.02 * f);
+    ctx.closePath();
+    ctx.rect(-0.27 * f, 0.27 * f, 0.54 * f, 0.08 * f);
+    ctx.rect(-0.36 * f, 0.36 * f, 0.72 * f, 0.12 * f);
+  } else if (shapeId === "diamond") {
+    // An elongated rhombus, point to point along the vertical axis.
+    ctx.moveTo(0, -0.5 * f);
+    ctx.lineTo(0.3 * f, 0);
+    ctx.lineTo(0, 0.5 * f);
+    ctx.lineTo(-0.3 * f, 0);
+    ctx.closePath();
   } else if (shapeId === "horse") {
     knightIconPath(ctx, f);
   } else if (shapeId === "bomb") {
@@ -2345,7 +2455,7 @@ function paintOfferedShape(ctx, size, shapeId, fillCss, rimCss = "#141414") {
     target.stroke();
     if (colors) {
       target.fillStyle = fillCss;
-      target.fill();
+      target.fill("nonzero");
       if (shapeId === "horse") paintHorseEye(target, f, rimCss);
       if (shapeId === "bomb") paintBombDetails(target, f, rimCss);
     }
@@ -3236,6 +3346,198 @@ function updateBombTokens(time) {
   }
 }
 
+
+// --- Beacon: a standing Chess Bishop ------------------------------------------
+// Shared geometries, built once and reused by every Beacon (and its ghost).
+let beaconPartsCache = null;
+function getBeaconParts() {
+  if (beaconPartsCache) return beaconPartsCache;
+  // Profile of the Bishop, (radius, height), from the bottom of the pedestal up
+  // to the tip of the mitered head. Revolved around its axis, then stood up
+  // along +Z so it rises out of the square like the Horse.
+  const profile = [
+    [0, 0], [0.29, 0], [0.3, 0.015], [0.3, 0.04], [0.275, 0.055],
+    [0.24, 0.065], [0.225, 0.08], [0.225, 0.105], [0.2, 0.12],
+    [0.17, 0.14], [0.15, 0.17], [0.125, 0.21], [0.105, 0.27], [0.095, 0.33], [0.1, 0.38], [0.115, 0.41],
+    [0.15, 0.42], [0.165, 0.435], [0.165, 0.46], [0.15, 0.475], [0.115, 0.485],
+    [0.13, 0.51], [0.16, 0.55], [0.175, 0.6], [0.165, 0.65], [0.14, 0.69], [0.11, 0.72], [0.075, 0.745], [0.045, 0.76], [0, 0.765],
+  ];
+  const lathe = (pts, grow) =>
+    new THREE.LatheGeometry(pts.map(([r, h]) => new THREE.Vector2(r > 0 ? r + grow : 0, h)), 32).rotateX(Math.PI / 2);
+  const finial = new THREE.SphereGeometry(0.05, 16, 12);
+  const finialHull = new THREE.SphereGeometry(0.066, 16, 12);
+  beaconPartsCache = {
+    body: lathe(profile, 0),
+    hull: lathe(profile, 0.016),
+    finial, finialHull,
+  };
+  return beaconPartsCache;
+}
+
+/**
+ * Build the 3D Beacon token: an elegant standing Chess Bishop in the player's
+ * color with a dark outline, matching the Horse's chess-piece style. Stepped
+ * pedestal, tapered waist, collar ring, mitered head with its diagonal cut,
+ * and a small round finial on top.
+ */
+function makeBeaconToken(player, opacity = 1) {
+  const parts = getBeaconParts();
+  const color = tokenColorFor("beacon", player);
+  const group = new THREE.Group();
+  group.userData = { kind: "token", shapeId: "beacon", player, animating: false };
+  const alpha = { transparent: opacity < 1, opacity, depthWrite: opacity >= 1 };
+  const base = SHAPE_DEPTH / 2 - 0.03; // same resting height as the Flag's base
+  const model = new THREE.Group();
+  model.name = "beaconModel";
+  model.position.z = base;
+  group.add(model);
+  const add = (geometry, material, x, y, z, order) => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    mesh.renderOrder = order;
+    mesh.raycast = () => {};
+    model.add(mesh);
+    return mesh;
+  };
+  const hullMat = new THREE.MeshBasicMaterial({ color: 0x141414, side: THREE.BackSide, toneMapped: false, ...alpha });
+  const bodyMat = new THREE.MeshBasicMaterial({ color, toneMapped: false, ...alpha });
+
+  add(parts.hull, hullMat, 0, 0, 0, 1);
+  add(parts.body, bodyMat, 0, 0, 0, 2);
+
+  // Small round finial orb on top.
+  add(parts.finialHull, new THREE.MeshBasicMaterial({ color: 0x141414, side: THREE.BackSide, toneMapped: false, ...alpha }), 0, 0, 0.8, 3);
+  add(parts.finial, bodyMat, 0, 0, 0.8, 4);
+
+  group.raycast = () => {};
+  return group;
+}
+
+/**
+ * Build the 3D Flag token like the classic Minesweeper flag: a two-step dark
+ * base, a tall dark pole, and a bold triangular pennant in the player's color
+ * at the top of the pole, pointing to the right. Subtle ticks on the base show
+ * the protection mode: straight at even headings, diagonal (turned 45) at odd ones.
+ * Same contract as the flat tokens: a group sitting on the sticker's +Z.
+ */
+function makeFlagToken(player, opacity = 1) {
+  const color = tokenColorFor("flag", player);
+  const group = new THREE.Group();
+  group.userData = { kind: "token", shapeId: "flag", player, animating: false };
+  const alpha = { transparent: opacity < 1, opacity, depthWrite: opacity >= 1 };
+  const dark = (c) => new THREE.MeshBasicMaterial({ color: c, toneMapped: false, ...alpha });
+  const fill = () => new THREE.MeshBasicMaterial({ color, toneMapped: false, ...alpha });
+  const base = SHAPE_DEPTH / 2 - 0.03;
+  const cyl = (rTop, rBot, h) => new THREE.CylinderGeometry(rTop, rBot, h, 24).rotateX(Math.PI / 2);
+
+  const model = new THREE.Group();
+  model.name = "flagModel";
+  group.add(model);
+  const add = (mesh, x, y, z, order) => {
+    mesh.position.set(x, y, z);
+    mesh.renderOrder = order;
+    model.add(mesh);
+    return mesh;
+  };
+
+  // Two-step base: a wide charcoal bottom step and a smaller dark top step.
+  add(new THREE.Mesh(cyl(0.31, 0.33, 0.05), dark(0x3a3a40)), 0, 0, base + 0.025, 2);
+  add(new THREE.Mesh(cyl(0.2, 0.22, 0.05), dark(0x1f1f24)), 0, 0, base + 0.075, 2);
+
+  // Straight + ticks on the wide step, in the player's color: the Flag always protects straight.
+  const ticks = new THREE.Group();
+  ticks.name = "flagTicks";
+  model.add(ticks);
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    const tick = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.075, 0.02), fill());
+    tick.position.set(Math.sin(a) * 0.26, Math.cos(a) * 0.26, base + 0.055);
+    tick.rotation.z = -a;
+    tick.renderOrder = 3;
+    ticks.add(tick);
+  }
+
+  // Tall dark pole rising straight up along +Z, with a small dark finial.
+  const poleLen = 0.62;
+  const poleBottom = base + 0.1;
+  const topZ = poleBottom + poleLen;
+  add(new THREE.Mesh(cyl(0.028, 0.034, poleLen), dark(0x1a1a1e)), 0, 0, poleBottom + poleLen / 2, 3);
+  add(new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 10), dark(0x2a2a30)), 0, 0, topZ + 0.02, 3);
+
+  // Vertical triangular pennant in the player's color, attached to the side of
+  // the upper pole. It stands in the XZ plane: tall along Z, pointing out along
+  // +X, thin along Y, so it reads as a real standing flag from every angle.
+  const pen = new THREE.Shape();
+  pen.moveTo(0.025, 0.0);
+  pen.lineTo(0.42, -0.15);
+  pen.lineTo(0.025, -0.3);
+  pen.closePath();
+  const penGeo = new THREE.ExtrudeGeometry(pen, { depth: 0.035, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.006, bevelSegments: 1, curveSegments: 2 });
+  penGeo.translate(0, 0, -0.0175);
+  penGeo.rotateX(Math.PI / 2); // shape Y -> +Z, extrusion -> Y
+  const hullShape = new THREE.Shape();
+  hullShape.moveTo(0.005, 0.03);
+  hullShape.lineTo(0.47, -0.15);
+  hullShape.lineTo(0.005, -0.33);
+  hullShape.closePath();
+  const hullGeo = new THREE.ExtrudeGeometry(hullShape, { depth: 0.03, bevelEnabled: false, curveSegments: 2 });
+  hullGeo.translate(0, 0, -0.015);
+  hullGeo.rotateX(Math.PI / 2);
+  add(new THREE.Mesh(hullGeo, dark(0x141414)), 0, 0, topZ - 0.02, 2);
+  add(new THREE.Mesh(penGeo, fill()), 0, 0, topZ - 0.02, 3);
+
+  group.userData.ticks = ticks;
+  return group;
+}
+
+// The 2.5D Diamond: a flat extruded rhombus, slightly elongated along its
+// front-and-back firing axis (local +Y at heading 0), built like the other flat tokens.
+function makeDiamondShape2d(len, wide) {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, len);
+  shape.lineTo(wide, 0);
+  shape.lineTo(0, -len);
+  shape.lineTo(-wide, 0);
+  shape.closePath();
+  return shape;
+}
+const DIAMOND_LEN = SHAPE_FOOTPRINT * 0.56;
+const DIAMOND_WIDE = SHAPE_FOOTPRINT * 0.34;
+const DIAMOND_GEOM = makeExtrude(makeDiamondShape2d(DIAMOND_LEN, DIAMOND_WIDE), SHAPE_DEPTH);
+const DIAMOND_OUTLINE_GEOM = makeExtrude(
+  makeDiamondShape2d(DIAMOND_LEN + SHAPE_OUTLINE * 1.6, DIAMOND_WIDE + SHAPE_OUTLINE * 1.6),
+  OUTLINE_DEPTH,
+);
+
+/** Build the 2.5D Diamond token. Same contract as the other flat tokens. */
+function makeDiamondToken(player, opacity = 1) {
+  const color = tokenColorFor("diamond", player);
+  const group = new THREE.Group();
+  group.userData = { kind: "token", shapeId: "diamond", player, animating: false };
+
+  const outline = new THREE.Mesh(DIAMOND_OUTLINE_GEOM, makeOutlineMaterial(opacity, player));
+  outline.position.z = OUTLINE_CENTER_Z;
+  outline.renderOrder = 1;
+  outline.raycast = () => {};
+  outline.name = "tokenOutline";
+  group.add(outline);
+
+  const body = new THREE.Mesh(DIAMOND_GEOM, [makeFacesMaterial(), makeSideMaterial(color, opacity)]);
+  body.name = "tokenBody";
+  body.renderOrder = 2;
+  group.add(body);
+
+  const cap = new THREE.Mesh(
+    makeCapGeometry(makeDiamondShape2d(DIAMOND_LEN, DIAMOND_WIDE)),
+    makeTopMaterial(color, opacity),
+  );
+  cap.position.z = SHAPE_DEPTH / 2 + CAP_LIFT;
+  cap.renderOrder = 3;
+  cap.name = "tokenCap";
+  group.add(cap);
+  return group;
+}
+
 /**
  * Build a 2.5D token in the player's color. The group is meant to be a
  * child of a sticker, sitting on the sticker's +Z (outward) axis.
@@ -3243,6 +3545,17 @@ function updateBombTokens(time) {
 function makeShapeToken(shapeId, player, opacity = 1, heading = 0) {
   if (shapeId === "horse") return makeHorseToken(player, opacity);
   if (shapeId === "bomb") return makeBombToken(player, opacity);
+  if (shapeId === "flag") {
+    return makeFlagToken(player, opacity);
+  }
+  if (shapeId === "beacon") {
+    return makeBeaconToken(player, opacity);
+  }
+  if (shapeId === "diamond") {
+    const token = makeDiamondToken(player, opacity);
+    setTokenHeading(token, heading);
+    return token;
+  }
   const color = tokenColorFor(shapeId, player);
   const group = new THREE.Group();
   group.userData = {
@@ -3372,6 +3685,11 @@ function setTokenHeading(token, heading) {
   for (const name of ["tokenBody", "tokenOutline", "tokenCap"]) {
     const part = token.getObjectByName(name);
     if (part) part.rotation.z = -heading * (Math.PI / 2);
+  }
+  // The Diamond lies along its firing axis, so it turns with every heading step.
+  const diamond = token.userData.shapeId === "diamond" ? token : null;
+  if (diamond) {
+    for (const child of diamond.children) child.rotation.z = -heading * (Math.PI / 2);
   }
 }
 function shapeIsTough(shapeId) {
@@ -3534,15 +3852,6 @@ function updateGhost() {
     canPlaceShapeOn(sticker, selectedShapeId);
   if (!show) {
     hideGhost();
-    return;
-  }
-  if (selectedShapeId === "square") {
-    // Shield preview: a see-through frame over the shape already there.
-    if (ghostToken) hideGhost();
-    const shield = getGhostShield();
-    sticker.add(shield);
-    shield.visible = true;
-    showPreview(sticker, selectedShapeId, placeHeading);
     return;
   }
   const next = getGhostToken(selectedShapeId, currentPlayer);
@@ -4163,6 +4472,10 @@ function bombHit(target, source) {
     return breakShield(target);
   }
   if (!isOccupied(target) || target.userData.hp <= 0) return Promise.resolve();
+  if (isProtectedByFriendlyFlag(target)) {
+    deflectEffect(target);
+    return Promise.resolve();
+  }
   if (target.userData.token) shakeToken(target.userData.token, 220);
   target.userData.hp = 0;
   if (target.userData.shape === "bomb") return explodeBomb(target, false);
@@ -4205,7 +4518,9 @@ async function runArmedBombs(player) {
   for (const bomb of armedBombsOf(player)) {
     // Skip a Bomb that already went off in an earlier blast.
     if (bomb.userData.shape !== "bomb" || bomb.userData.armedBy !== player) continue;
+    statCredit = player;
     await explodeBomb(bomb, true);
+    statCredit = null;
     await delay(ATTACK_PAUSE_MS);
   }
   rebuildBelts();
@@ -4225,6 +4540,8 @@ function placeShape(sticker, shapeId, player, heading = 0, stamp = true) {
   sticker.userData.shape = shapeId;
   sticker.userData.hp = SHAPES[shapeId].hp;
   sticker.userData.armedBy = null;
+  sticker.userData.slowReady = false; // a Slow shape starts out charging
+  sticker.userData.flagCharges = isProtectorShape(shapeId) ? FLAG_MAX_CHARGES : undefined;
   paintSticker(sticker, hoveredSticker === sticker);
 
   if (sticker.userData.token) {
@@ -4268,6 +4585,7 @@ function stampToken(sticker, token) {
   const restZ = token.position.z;
   const start = performance.now();
   stampEndsAt = start + STAMP_MS;
+  sticker.userData.stamping = token; // protection domes wait until this stamp lands
   let puffed = false;
   // Show the starting pose right away, so there is no one-frame flash at rest.
   token.position.z = restZ + STAMP_HEIGHT;
@@ -4275,11 +4593,18 @@ function stampToken(sticker, token) {
 
   function frame(now) {
     // Stop if the token is gone (destroyed, or the game was left).
-    if ((sticker.userData.token !== token && sticker.userData.shield !== token) || !token.parent) return;
+    if ((sticker.userData.token !== token && sticker.userData.shield !== token) || !token.parent) {
+      if (sticker.userData.stamping === token) sticker.userData.stamping = null;
+      return;
+    }
     const u = Math.min(1, (now - start) / STAMP_MS);
     if (u >= 1) {
       token.position.z = restZ;
       token.scale.set(1, 1, 1);
+      if (sticker.userData.stamping === token) {
+        sticker.userData.stamping = null;
+        refreshProtectionAuras();
+      }
       return;
     }
     if (u < STAMP_FALL) {
@@ -4347,6 +4672,7 @@ function endTurn(options = {}) {
   dropHorseSelection();
   const fromPlayer = currentPlayer;
   currentPlayer = 1 - currentPlayer;
+  rechargeFlags(currentPlayer); // the new player's Flags get their 1 protection hit back
   if (redeal) dealOffer();
   updateTurnUi();
   return renderHand({ from: fromPlayer, to: currentPlayer });
@@ -4362,8 +4688,9 @@ function hasPendingAttacks(victimPlayer, attackerPlayer, only = null) {
     (s) =>
       (only === null || only.has(s)) &&
       isLiveAttacker(s, attackerPlayer) &&
+      !isSlowShape(s.userData.shape) &&
       attackTargetsFor(s).some((target) => isHittableBy(target, attackerPlayer)),
-  );
+  ) || slowReadyToFire(attackerPlayer, only);
 }
 
 /**
@@ -4446,6 +4773,7 @@ function handOverTurnLook() {
  * the stamp has landed.
  */
 async function finishPlace() {
+  matchStats.placed[currentPlayer] += 1;
   inputLocked = true;
   handOverTurnLook();
   await delay(stampWaitLeft());
@@ -4488,9 +4816,744 @@ async function turnIdleTriangles(player, only = null) {
   }
 }
 
+// --- Win conditions ------------------------------------------------------------
+// A player wins by owning a long enough row of marks on a belt. A Straight belt
+// (rook path) has 4 * S stickers and a Diagonal belt (bishop path) has 3 * S,
+// both are closed loops, so a row may wrap past the end of the list. The Win
+// length is a number N (N marks in a row on any belt that is at least N long),
+// or "full" (every sticker of one belt). Neutral shapes and empty squares are
+// never marks (see ownerForElectric).
+const WIN_MIN = 3;
+const WIN_FULL = "full";
+
+/** The Win length steps for a cube of size S: 3, 4, ... 4*S-1, then "full". */
+function winOptionsFor(size) {
+  const list = [];
+  for (let n = WIN_MIN; n < straightBeltLength(size); n++) list.push(n);
+  list.push(WIN_FULL);
+  return list;
+}
+
+/** Keep a Win length valid for a cube size: "full" stays, a too-long number becomes "full". */
+function clampWin(value, size) {
+  if (value === WIN_FULL) return WIN_FULL;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return WIN_MIN;
+  // A number above the new size's max (4N - 1) is clamped to that max; only "Full" means Full.
+  return Math.max(WIN_MIN, Math.min(straightBeltLength(size) - 1, n));
+}
+
+let gameOver = false; // true once somebody won; the board stays locked
+let winTarget = 3; // the Win length this game uses (number or "full")
+let winInfo = null; // { player, stickers, windows, kind, length, need, both }
+const winMarks = []; // glow meshes on the winning stickers
+
+// What the Game Report shows. Counted while the match is played.
+let matchStats = { turns: 0, placed: [0, 0], destroyed: [0, 0], twists: 0 };
+let statCredit = null; // set while a Bomb goes off: the player who armed it gets the credit
+
+function resetMatchStats() {
+  matchStats = { turns: 0, placed: [0, 0], destroyed: [0, 0], twists: 0 };
+  statCredit = null;
+}
+
+/** A shape was destroyed: credit the player who did it (not the owner). */
+function countDestroyed(sticker) {
+  const owner = sticker.userData.owner;
+  const by = statCredit !== null ? statCredit : owner === 0 || owner === 1 ? 1 - owner : null;
+  if (by === 0 || by === 1) matchStats.destroyed[by] += 1;
+}
+
+/**
+ * Who has a winning row right now? `active` is the player whose turn just
+ * happened: if both players have a row (e.g. after a twist), the active player
+ * wins; if only the opponent has one, the opponent wins. Returns null if nobody.
+ */
+function findWinner(active = currentPlayer) {
+  const found = [new Set(), new Set()];
+  const windows = [[], []];
+  const scan = (belts, kind) => {
+    for (const belt of belts) {
+      const length = belt.length;
+      const need = winTarget === WIN_FULL ? length : winTarget;
+      if (need > length || need < 1) continue;
+      const owners = belt.map(ownerForElectric);
+      for (const player of [0, 1]) {
+        // A full belt has no start; every other row can start at any index
+        // (modulo the length, so it wraps across the end of the list).
+        const starts = need === length ? 1 : length;
+        for (let start = 0; start < starts; start++) {
+          let ok = true;
+          for (let k = 0; k < need && ok; k++) ok = owners[(start + k) % length] === player;
+          if (!ok) continue;
+          const cells = [];
+          for (let k = 0; k < need; k++) cells.push(belt[(start + k) % length]);
+          for (const cell of cells) found[player].add(cell);
+          windows[player].push({ kind, length, need, stickers: cells });
+        }
+      }
+    }
+  };
+  scan(straightBelts, "straight");
+  scan(diagonalBelts, "diagonal");
+  const other = 1 - active;
+  let player = null;
+  if (found[active].size > 0) player = active;
+  else if (found[other].size > 0) player = other;
+  if (player === null) return null;
+  const list = windows[player];
+  const focus = list[Math.floor(list.length / 2)];
+  return {
+    player,
+    stickers: [...found[player]],
+    windows: list,
+    focus,
+    kind: list[0].kind,
+    length: list[0].length,
+    need: list[0].need,
+    both: found[0].size > 0 && found[1].size > 0,
+  };
+}
+
+const WIN_RIM_GEOM = new THREE.ShapeGeometry(makeFrameShape(0.8, 0.46));
+const WIN_FRAME_GEOM = new THREE.ShapeGeometry(makeFrameShape(0.72, 0.54));
+const WIN_GLOW_GEOM = new THREE.ShapeGeometry(makeFrameShape(0.98, 0.3));
+const winRimMaterial = new THREE.MeshBasicMaterial({ color: 0x141414, toneMapped: false, transparent: true, opacity: 0.95, depthWrite: false });
+const winFrameMaterials = PLAYER_COLORS.map(
+  (color) =>
+    new THREE.MeshBasicMaterial({
+      color: color.clone().lerp(new THREE.Color(0xffffff), 0.45),
+      toneMapped: false,
+      transparent: true,
+      opacity: 1,
+      depthWrite: false,
+    }),
+);
+const winGlowMaterials = PLAYER_COLORS.map(
+  (color) =>
+    new THREE.MeshBasicMaterial({
+      color: color.clone(),
+      toneMapped: false,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    }),
+);
+const WIN_MARK_Z = SHAPE_LIFT + SHAPE_DEPTH + 0.1;
+
+/** A glowing frame on each winning sticker, in the winner's color. */
+function showWinMarks(player, winSet) {
+  clearWinMarks();
+  for (const sticker of winSet) {
+    const group = new THREE.Group();
+    group.position.z = WIN_MARK_Z;
+    const glow = new THREE.Mesh(WIN_GLOW_GEOM, winGlowMaterials[player]);
+    glow.renderOrder = 20;
+    glow.position.z = -0.004;
+    const rim = new THREE.Mesh(WIN_RIM_GEOM, winRimMaterial);
+    rim.renderOrder = 21;
+    const frame = new THREE.Mesh(WIN_FRAME_GEOM, winFrameMaterials[player]);
+    frame.renderOrder = 22;
+    frame.position.z = 0.004;
+    group.add(glow, rim, frame);
+    sticker.add(group);
+    winMarks.push({ group, glow, sticker });
+  }
+}
+
+function clearWinMarks() {
+  for (const mark of winMarks) {
+    if (mark.group.parent) mark.group.parent.remove(mark.group);
+  }
+  winMarks.length = 0;
+}
+
+/** Pulse the winning frames (called every frame). */
+function updateWinFx(time) {
+  if (winMarks.length === 0 || !winInfo) return;
+  const beat = 0.5 + 0.5 * Math.sin(time * 5);
+  winGlowMaterials[winInfo.player].opacity = 0.35 + 0.4 * beat;
+  winFrameMaterials[winInfo.player].opacity = 0.8 + 0.2 * beat;
+  for (const mark of winMarks) mark.glow.scale.setScalar(1 + 0.1 * beat);
+}
+
+// --- The win sequence ----------------------------------------------------------
+// When somebody wins the board locks and a short film plays, all driven by the
+// frame loop (no timers, so a reset can cancel it at any moment):
+//   1. zoom:    the camera swings onto the winning row,
+//   2. surge:   the row's bolts get thicker, wilder and brighter, extra lightning
+//               arcs lash out, the camera shakes harder and harder,
+//   3. explode: the cube blasts apart, big glowing shards in the winner's color
+//               scatter across the stars,
+//   4. report:  the Game Report card appears.
+const WIN_ZOOM_S = 0.8;
+const WIN_SURGE_S = 1.15;
+const WIN_EXPLODE_S = 1.5; // the cubies fly and shrink for this long
+const WIN_REPORT_AT_S = 1.0; // the report shows this long after the blast starts
+const WIN_ARC_COUNT = 16;
+const WIN_SHARD_COUNT = 96;
+// A Full belt win is the special one: the camera spins round the whole ring of
+// lightning, more arcs lash out, and the blast is far bigger.
+const WIN_FULL_ARC_COUNT = 30;
+const WIN_FULL_SHARD_COUNT = 240;
+const WIN_FULL_REVS = 2.6; // camera laps round the belt during zoom + surge
+const WIN_FULL_TILT = 0.87; // how far above the ring's plane the camera rides (radians, ~50 deg)
+
+let winSeq = null; // null, or the running film (see startWinSequence)
+let winTimeScale = 1; // test only: 0 freezes the film, 1 is real time
+let winSurge = 0; // 0..1: how overloaded the winning row is (read by updateElectricFx)
+let winStickerSet = new Set();
+let boltZigBoost = 1; // sideways wiggle multiplier for the bolts being built
+
+const _winShardGeoms = [
+  new THREE.TetrahedronGeometry(1),
+  new THREE.OctahedronGeometry(1),
+  new THREE.TetrahedronGeometry(1).scale(0.6, 1.6, 0.7),
+];
+
+const winFlashEl = document.getElementById("win-flash");
+
+function angleDiff(a, b) {
+  let d = (b - a) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/** Everything the film adds to the scene: arcs, shards, a flash sprite. All disposed by disposeWinFx. */
+function createWinFx(player, full = false) {
+  const group = new THREE.Group();
+  group.name = "winFx";
+  const color = PLAYER_COLORS[player];
+  const arcCoreMat = new THREE.MeshBasicMaterial({ color: color.clone().lerp(new THREE.Color(0xffffff), 0.7), toneMapped: false });
+  const arcGlowMat = new THREE.MeshBasicMaterial({
+    color: color.clone(),
+    toneMapped: false,
+    transparent: true,
+    opacity: 0.5,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const arcs = [];
+  const arcCount = full ? WIN_FULL_ARC_COUNT : WIN_ARC_COUNT;
+  for (let i = 0; i < arcCount; i++) {
+    const glow = new THREE.Mesh(new THREE.BufferGeometry(), arcGlowMat);
+    const core = new THREE.Mesh(new THREE.BufferGeometry(), arcCoreMat);
+    for (const m of [glow, core]) {
+      m.visible = false;
+      m.frustumCulled = false;
+      m.raycast = () => {};
+      group.add(m);
+    }
+    glow.renderOrder = 9;
+    core.renderOrder = 10;
+    arcs.push({ glow, core, nextAt: 0 });
+  }
+  const shardMat = new THREE.MeshBasicMaterial({ color: color.clone().lerp(new THREE.Color(0xffffff), 0.2), toneMapped: false });
+  const shardHaloMat = new THREE.SpriteMaterial({
+    map: starDot,
+    color: color.clone(),
+    transparent: true,
+    opacity: 0.8,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
+  const shards = [];
+  const shardCount = full ? WIN_FULL_SHARD_COUNT : WIN_SHARD_COUNT;
+  for (let i = 0; i < shardCount; i++) {
+    const mesh = new THREE.Mesh(_winShardGeoms[i % _winShardGeoms.length], shardMat);
+    mesh.visible = false;
+    mesh.raycast = () => {};
+    mesh.renderOrder = 11;
+    const halo = new THREE.Sprite(shardHaloMat);
+    halo.scale.setScalar(3.2);
+    halo.raycast = () => {};
+    halo.renderOrder = 10;
+    mesh.add(halo);
+    group.add(mesh);
+    shards.push({ mesh, vel: new THREE.Vector3(), spin: new THREE.Vector3(), life: 0, maxLife: 1, size: 0.3 });
+  }
+  const shockMat = new THREE.SpriteMaterial({
+    map: starDot,
+    color: color.clone().lerp(new THREE.Color(0xffffff), 0.35),
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
+  const shock = new THREE.Sprite(shockMat);
+  shock.raycast = () => {};
+  shock.renderOrder = 12;
+  shock.visible = false;
+  group.add(shock);
+  // Full win only: a flat shockwave ring that expands out along the belt's plane.
+  let ring = null;
+  const geoms = [];
+  const mats = [arcCoreMat, arcGlowMat, shardMat, shardHaloMat, shockMat];
+  if (full) {
+    const ringGeom = new THREE.TorusGeometry(1, 0.05, 8, 72);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: color.clone().lerp(new THREE.Color(0xffffff), 0.5),
+      toneMapped: false,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    ring = new THREE.Mesh(ringGeom, ringMat);
+    ring.visible = false;
+    ring.raycast = () => {};
+    ring.renderOrder = 12;
+    group.add(ring);
+    geoms.push(ringGeom);
+    mats.push(ringMat);
+  }
+  scene.add(group);
+  return { group, arcs, shards, shock, ring, geoms, mats, full };
+}
+
+function disposeWinFx(fx) {
+  if (!fx) return;
+  if (fx.group.parent) fx.group.parent.remove(fx.group);
+  for (const arc of fx.arcs) {
+    arc.glow.geometry.dispose();
+    arc.core.geometry.dispose();
+  }
+  for (const geom of fx.geoms) geom.dispose();
+  for (const mat of fx.mats) mat.dispose();
+}
+
+const _winV = new THREE.Vector3();
+const _winN = new THREE.Vector3();
+
+/** The camera pose that frames the middle of the winning row, looking at it from outside. */
+function winFocusPose(info) {
+  const cells = info.focus.stickers;
+  const center = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+  const positions = cells.map((s) => stickerWorldPos(s, new THREE.Vector3()));
+  for (let i = 0; i < cells.length; i++) {
+    center.add(positions[i]);
+    normal.add(stickerWorldNormal(cells[i], _winN));
+  }
+  center.multiplyScalar(1 / cells.length);
+  if (normal.lengthSq() < 1e-4) stickerWorldNormal(cells[Math.floor(cells.length / 2)], normal);
+  normal.normalize();
+  let extent = 0;
+  for (const p of positions) extent = Math.max(extent, p.distanceTo(center));
+  const el = clampNumber(Math.asin(clampNumber(normal.y, -1, 1)), -1.15, 1.15);
+  const flat = Math.abs(normal.y) > 0.93;
+  const az = flat ? lookAzimuth : Math.atan2(normal.x, normal.z);
+  const dist = clampNumber(3.6 + extent * 1.5, LOOK_MIN_DISTANCE, 9 * sizeScale());
+  return { center, az, el: flat ? Math.sign(normal.y || 1) * 0.95 : el, dist };
+}
+
+/**
+ * The orbit for a Full belt win: the ring's axis (the normal of the plane the
+ * belt runs round), its center and radius. The camera circles that axis.
+ */
+function winRingOrbit(info) {
+  const cells = info.windows[0].stickers;
+  const pts = cells.map((c) => stickerWorldPos(c, new THREE.Vector3()));
+  const center = new THREE.Vector3();
+  for (const q of pts) center.add(q);
+  center.multiplyScalar(1 / pts.length);
+  const axis = new THREE.Vector3();
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i].clone().sub(center);
+    const b = pts[(i + 1) % pts.length].clone().sub(center);
+    axis.add(a.cross(b));
+  }
+  if (axis.lengthSq() < 1e-8) axis.set(0, 1, 0);
+  axis.normalize();
+  if (axis.y < -1e-6) axis.negate();
+  let radius = 0;
+  for (const q of pts) radius = Math.max(radius, q.distanceTo(center));
+  const perp = Math.abs(axis.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  perp.addScaledVector(axis, -perp.dot(axis)).normalize();
+  const perp2 = new THREE.Vector3().crossVectors(axis, perp);
+  return { axis, perp, perp2, center, radius, dist: clampNumber(2.2 + radius * 1.9, LOOK_MIN_DISTANCE, 10 * sizeScale()) };
+}
+
+/** The camera direction when it has gone `theta` radians round the ring axis. */
+function spinDirection(spin, theta, out) {
+  const c = Math.cos(WIN_FULL_TILT);
+  out.set(0, 0, 0);
+  out.addScaledVector(spin.perp, Math.cos(theta) * c);
+  out.addScaledVector(spin.perp2, Math.sin(theta) * c);
+  out.addScaledVector(spin.axis, Math.sin(WIN_FULL_TILT));
+  return out.normalize();
+}
+
+/** Put the camera on direction `dir` (a unit vector from the target), via the yaw/pitch pose. */
+function poseFromDirection(dir, dist, target) {
+  lookElevation = Math.asin(clampNumber(dir.y, -1, 1));
+  lookAzimuth = Math.atan2(dir.x, dir.z);
+  lookDistance = dist;
+  lookTarget.copy(target);
+  applyCameraPose();
+}
+
+function startWinSequence(info) {
+  const pose = winFocusPose(info);
+  const full = winTarget === WIN_FULL;
+  let spin = null;
+  if (full) {
+    spin = winRingOrbit(info);
+    // Start the lap where the camera already is: the point of the orbit nearest to it.
+    const cur = new THREE.Vector3(
+      Math.cos(lookElevation) * Math.sin(lookAzimuth),
+      Math.sin(lookElevation),
+      Math.cos(lookElevation) * Math.cos(lookAzimuth),
+    );
+    spin.fromDir = cur.clone();
+    spin.theta0 = Math.atan2(cur.dot(spin.perp2), cur.dot(spin.perp));
+    spin.theta = spin.theta0;
+  }
+  winSeq = {
+    clock: 0, // film time in ms (runs at winTimeScale x real time)
+    last: performance.now(),
+    phase: "zoom",
+    full,
+    spin,
+    fx: createWinFx(info.player, full),
+    from: { az: lookAzimuth, el: lookElevation, dist: lookDistance, target: lookTarget.clone() },
+    pose,
+    cubies: null,
+    explodeAt: null,
+    reportShown: false,
+    done: false,
+  };
+  // Take the elevation to the nearest equivalent angle, so the camera never takes the long way round.
+  winSeq.from.el = pose.el - angleDiff(winSeq.from.el, pose.el);
+  winSeq.from.az = pose.az - angleDiff(winSeq.from.az, pose.az);
+  winCameraLocked = true;
+}
+
+/** Full win, zoom and surge: the camera laps the ring, faster and faster. */
+function applySpinCamera(seq, t, blend) {
+  const spin = seq.spin;
+  const total = WIN_ZOOM_S + WIN_SURGE_S;
+  spin.theta = spin.theta0 + Math.PI * 2 * WIN_FULL_REVS * Math.pow(clampNumber(t / total, 0, 1), 1.6);
+  const orbit = spinDirection(spin, spin.theta, _winV);
+  const dir = new THREE.Vector3().lerpVectors(spin.fromDir, orbit, blend).normalize();
+  const dist = seq.from.dist + (spin.dist - seq.from.dist) * blend;
+  const target = new THREE.Vector3().lerpVectors(seq.from.target, spin.center, blend);
+  poseFromDirection(dir, dist, target);
+}
+
+function regenArc(fx, arc, info, s, now) {
+  const cells = info.stickers;
+  const sticker = cells[Math.floor(Math.random() * cells.length)];
+  const origin = boltPoint(sticker, new THREE.Vector3());
+  const dir = stickerWorldNormal(sticker, new THREE.Vector3());
+  // Mostly outward, with a sideways kick, so the arcs lash out of the row.
+  dir.add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(1.4)).normalize();
+  const length = (0.7 + 1.9 * s) * (0.6 + Math.random() * 0.8);
+  const steps = 9;
+  const points = [];
+  const p = origin.clone();
+  for (let i = 0; i <= steps; i++) {
+    points.push(p.clone());
+    dir.add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(1.1)).normalize();
+    p.addScaledVector(dir, length / steps);
+  }
+  arc.core.geometry.dispose();
+  arc.glow.geometry.dispose();
+  arc.core.geometry = polylineTube(points, 0.025 + 0.03 * s);
+  arc.glow.geometry = polylineTube(points, 0.09 + 0.1 * s);
+  arc.core.visible = true;
+  arc.glow.visible = true;
+  arc.nextAt = now + 35 + Math.random() * 55;
+}
+
+function shakeCamera(amount) {
+  if (amount <= 0) return;
+  camera.position.x += (Math.random() - 0.5) * 2 * amount;
+  camera.position.y += (Math.random() - 0.5) * 2 * amount;
+  camera.position.z += (Math.random() - 0.5) * 2 * amount;
+}
+
+function startExplosion(seq, info) {
+  seq.phase = "explode";
+  seq.explodeAt = seq.clock;
+  electricGroup.visible = false; // the bolts go out with the blast
+  const power = seq.full ? 1.9 : 1; // a Full belt win blows up much harder
+  winSurge = 0;
+  seq.cubies = cubieMeshes.map((cubie) => {
+    const vel = cubie.position.clone();
+    if (vel.lengthSq() < 1e-6) vel.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5);
+    vel.normalize().multiplyScalar((4.5 + Math.random() * 4) * power);
+    vel.add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(3 * power));
+    return {
+      cubie,
+      vel,
+      spin: new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(9 * (seq.full ? 1.8 : 1)),
+    };
+  });
+  for (const arc of seq.fx.arcs) {
+    arc.core.visible = false;
+    arc.glow.visible = false;
+  }
+  for (const shard of seq.fx.shards) {
+    const dir = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+    shard.vel.copy(dir).multiplyScalar((5 + Math.random() * 10) * power);
+    shard.spin.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(8);
+    shard.maxLife = (1.6 + Math.random() * 1.0) * (seq.full ? 1.3 : 1);
+    shard.life = shard.maxLife;
+    shard.size = (0.2 + Math.random() * 0.34) * (seq.full ? 1.6 : 1); // large pieces
+    shard.mesh.position.copy(dir).multiplyScalar(0.6 + Math.random());
+    shard.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    shard.mesh.scale.setScalar(shard.size);
+    shard.mesh.visible = true;
+  }
+  seq.fx.shock.visible = true;
+  if (seq.fx.ring) {
+    seq.fx.ring.visible = true;
+    // The ring lies in the belt's plane (its +Z is the belt axis).
+    seq.fx.ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), seq.spin.axis);
+    seq.fx.ring.position.copy(seq.spin.center);
+  }
+  seq.zoomedDist = lookDistance;
+  seq.zoomedTarget = lookTarget.clone();
+}
+
+/** Advance the film. Called every frame; does nothing when no win is playing. */
+function updateWinSequence(now) {
+  const seq = winSeq;
+  if (seq === null || winInfo === null) return;
+  const stepMs = (now - seq.last) * winTimeScale;
+  seq.last = now;
+  seq.clock += stepMs;
+  const dt = Math.min(0.05, stepMs / 1000);
+  const t = seq.clock / 1000;
+
+  if (seq.phase === "zoom") {
+    const u = easeInOut(clampNumber(t / WIN_ZOOM_S, 0, 1));
+    if (seq.spin) {
+      applySpinCamera(seq, t, u);
+    } else {
+      lookAzimuth = seq.from.az + (seq.pose.az - seq.from.az) * u;
+      lookElevation = seq.from.el + (seq.pose.el - seq.from.el) * u;
+      lookDistance = seq.from.dist + (seq.pose.dist - seq.from.dist) * u;
+      lookTarget.lerpVectors(seq.from.target, seq.pose.center, u);
+      applyCameraPose();
+    }
+    if (t >= WIN_ZOOM_S) seq.phase = "surge";
+  } else if (seq.phase === "surge") {
+    const s = clampNumber((t - WIN_ZOOM_S) / WIN_SURGE_S, 0, 1);
+    winSurge = s * s * (0.35 + 0.65 * s); // slow spark, then a rapid overload
+    if (seq.spin) applySpinCamera(seq, t, 1);
+    else applyCameraPose();
+    shakeCamera((0.005 + 0.11 * s * s) * (seq.full ? 1.5 : 1));
+    const arcTotal = seq.fx.arcs.length;
+    const active = Math.ceil(arcTotal * Math.min(1, (seq.full ? 0.5 : 0.2) + s * 1.2));
+    seq.fx.arcs.forEach((arc, i) => {
+      if (i >= active) {
+        arc.core.visible = false;
+        arc.glow.visible = false;
+      } else if (now >= arc.nextAt) regenArc(seq.fx, arc, winInfo, s, now);
+    });
+    // The screen whitens toward the blast.
+    winFlashEl.style.opacity = String(Math.max(0, (s - 0.75) / 0.25) * 0.6);
+    if (t >= WIN_ZOOM_S + WIN_SURGE_S) startExplosion(seq, winInfo);
+  } else if (seq.phase === "explode") {
+    const e = (seq.clock - seq.explodeAt) / 1000;
+    const u = clampNumber(e / (seq.full ? WIN_EXPLODE_S * 1.2 : WIN_EXPLODE_S), 0, 1);
+    for (const item of seq.cubies) {
+      item.cubie.position.addScaledVector(item.vel, dt);
+      item.cubie.rotation.x += item.spin.x * dt;
+      item.cubie.rotation.y += item.spin.y * dt;
+      item.cubie.rotation.z += item.spin.z * dt;
+      item.cubie.scale.setScalar(u < 0.5 ? 1 : Math.max(0.001, 1 - Math.pow((u - 0.5) / 0.5, 1.5)));
+    }
+    for (const shard of seq.fx.shards) {
+      if (shard.life <= 0) continue;
+      shard.life -= dt;
+      if (shard.life <= 0) {
+        shard.mesh.visible = false;
+        continue;
+      }
+      shard.vel.multiplyScalar(Math.exp(-0.9 * dt));
+      shard.mesh.position.addScaledVector(shard.vel, dt);
+      shard.mesh.rotation.x += shard.spin.x * dt;
+      shard.mesh.rotation.y += shard.spin.y * dt;
+      shard.mesh.scale.setScalar(shard.size * Math.min(1, (shard.life / shard.maxLife) / 0.3));
+    }
+    const shock = seq.fx.shock;
+    shock.scale.setScalar(3 + e * (seq.full ? 90 : 45));
+    shock.material.opacity = Math.max(0, 1 - e / (seq.full ? 1.0 : 0.7));
+    winFlashEl.style.opacity = String(Math.max(0, (seq.full ? 1 : 0.85) * (1 - e / (seq.full ? 0.8 : 0.5))));
+    if (seq.fx.ring) {
+      const k = Math.min(1, e / 1.1);
+      seq.fx.ring.scale.setScalar(1 + 38 * (1 - (1 - k) * (1 - k)));
+      seq.fx.ring.material.opacity = Math.max(0, 1 - k);
+      seq.fx.ring.visible = k < 1;
+    }
+    // The camera backs away from the row so the whole blast fits, still shaking at first.
+    const kBack = clampNumber(e / 0.9, 0, 1);
+    const back = 1 - (1 - kBack) * (1 - kBack); // pulls back fast, then settles
+    const backDist = seq.zoomedDist + (Math.max(seq.zoomedDist * 3, (seq.full ? 15 : 12) * sizeScale()) - seq.zoomedDist) * back;
+    lookTarget.lerpVectors(seq.zoomedTarget, _winV.set(0, 0, 0), back);
+    if (seq.spin) {
+      // The lap carries on through the blast, slowing down.
+      const total = WIN_ZOOM_S + WIN_SURGE_S;
+      const omega = ((Math.PI * 2 * WIN_FULL_REVS * 1.6) / total) * Math.max(0, 1 - e / 1.0);
+      seq.spin.theta += omega * dt;
+      poseFromDirection(spinDirection(seq.spin, seq.spin.theta, new THREE.Vector3()), backDist, lookTarget);
+    } else {
+      lookDistance = backDist;
+      applyCameraPose();
+    }
+    shakeCamera((seq.full ? 0.55 : 0.3) * Math.max(0, 1 - e / (seq.full ? 0.9 : 0.7)));
+    if (!seq.reportShown && e >= (seq.full ? WIN_REPORT_AT_S * 1.3 : WIN_REPORT_AT_S)) {
+      seq.reportShown = true;
+      showGameReport();
+    }
+    if (u >= 1) {
+      cubeGroup.visible = false;
+      winCameraLocked = false; // the report is up: orbit and zoom work again
+      seq.phase = "report";
+      if (!seq.reportShown) {
+        seq.reportShown = true;
+        showGameReport();
+      }
+    }
+  } else if (seq.phase === "report") {
+    const e = (seq.clock - seq.explodeAt) / 1000;
+    let any = false;
+    for (const shard of seq.fx.shards) {
+      if (shard.life <= 0) continue;
+      shard.life -= dt;
+      if (shard.life <= 0) {
+        shard.mesh.visible = false;
+        continue;
+      }
+      any = true;
+      shard.vel.multiplyScalar(Math.exp(-0.9 * dt));
+      shard.mesh.position.addScaledVector(shard.vel, dt);
+      shard.mesh.rotation.x += shard.spin.x * dt;
+      shard.mesh.rotation.y += shard.spin.y * dt;
+      shard.mesh.scale.setScalar(shard.size * Math.min(1, (shard.life / shard.maxLife) / 0.3));
+    }
+    seq.fx.shock.visible = e < 1.0;
+    if (seq.fx.ring) seq.fx.ring.visible = false;
+    if (!any) seq.done = true;
+  }
+}
+
+const winReport = document.getElementById("win-report");
+const winTitleEl = document.getElementById("win-title");
+const reportStatsEl = document.getElementById("report-stats");
+const reportBadgeEl = document.getElementById("report-badge");
+
+function winRowText(info) {
+  const kind = info.kind === "straight" ? "Straight" : "Diagonal";
+  if (winTarget === WIN_FULL) return "Full " + kind.toLowerCase() + " belt (" + info.length + ")";
+  return kind + " row (" + info.need + ")";
+}
+
+/** Fill in and show the Game Report card. */
+function showGameReport() {
+  if (winInfo === null) return;
+  // Players are shown only by their color: a colored swatch, then "Wins!".
+  winTitleEl.replaceChildren();
+  const winSwatch = document.createElement("span");
+  winSwatch.className = "report-swatch report-swatch-big";
+  winSwatch.style.background = PLAYER_COLOR_CSS[winInfo.player];
+  winTitleEl.append(winSwatch, document.createTextNode("Wins!"));
+  winReport.style.setProperty("--win-color", PLAYER_COLOR_CSS[winInfo.player]);
+  // A Full belt win is the special one: it gets a badge.
+  const fullWin = winTarget === WIN_FULL;
+  reportBadgeEl.hidden = !fullWin;
+  reportBadgeEl.textContent = fullWin ? "\u2605 " + winRowText(winInfo).replace(/ \(.*\)$/, "") + " \u2605" : "";
+  reportStatsEl.replaceChildren();
+  const addRow = (label, build) => {
+    const row = document.createElement("div");
+    row.className = "report-row";
+    const name = document.createElement("dt");
+    name.textContent = label;
+    const value = document.createElement("dd");
+    build(value);
+    row.append(name, value);
+    reportStatsEl.appendChild(row);
+  };
+  const plain = (text) => (value) => {
+    value.textContent = text;
+  };
+  const pair = (counts) => (value) => {
+    for (let p = 0; p < 2; p++) {
+      const span = document.createElement("span");
+      span.className = "report-p";
+      span.style.color = PLAYER_COLOR_CSS[p];
+      const swatch = document.createElement("span");
+      swatch.className = "report-swatch";
+      swatch.style.background = PLAYER_COLOR_CSS[p];
+      span.append(swatch, document.createTextNode(String(counts[p])));
+      value.appendChild(span);
+    }
+  };
+  addRow("Winning row", plain(winRowText(winInfo)));
+  addRow("Turns played", plain(String(matchStats.turns)));
+  addRow("Shapes placed", pair(matchStats.placed));
+  addRow("Shapes destroyed", pair(matchStats.destroyed));
+  addRow("Twists made", plain(String(matchStats.twists)));
+  winReport.hidden = false;
+}
+
+/** Clear the win: film, report, glow and lock. Safe to call at any time. */
+function resetWinState() {
+  if (winSeq !== null) {
+    disposeWinFx(winSeq.fx);
+    if (winSeq.cubies) {
+      for (const item of winSeq.cubies) item.cubie.scale.setScalar(1);
+    }
+    winSeq = null;
+  }
+  winCameraLocked = false;
+  winSurge = 0;
+  boltZigBoost = 1;
+  winStickerSet = new Set();
+  electricGroup.visible = true;
+  lookTarget.set(0, 0, 0);
+  winFlashEl.style.opacity = "0";
+  gameOver = false;
+  winInfo = null;
+  clearWinMarks();
+  winReport.hidden = true;
+  winGlowMaterials.forEach((m) => (m.opacity = 0.55));
+  winFrameMaterials.forEach((m) => (m.opacity = 1));
+}
+
+/** Somebody won: stop the turn flow, lock the board (not the camera), start the film. */
+function declareWin(result) {
+  gameOver = true;
+  winInfo = result;
+  winStickerSet = new Set(result.stickers);
+  inputLocked = true;
+  handToken += 1; // cancels any card slide in progress
+  handMoving = false;
+  selectedShapeId = null;
+  dropHorseSelection();
+  hideGhost();
+  hideUnderAttack();
+  setHovered(null);
+  handEl.replaceChildren();
+  showWinMarks(result.player, result.stickers);
+  startWinSequence(result);
+}
+
 async function finishMove(options = {}) {
   if (inputLocked) return;
   inputLocked = true;
+  matchStats.turns += 1;
+  const winResult = findWinner(currentPlayer);
+  if (winResult !== null) {
+    declareWin(winResult);
+    return;
+  }
   dropHorseSelection();
   hideGhost();
   hideUnderAttack();
@@ -4505,6 +5568,9 @@ async function finishMove(options = {}) {
     // their turn in an attack phase still turn 90 degrees, smoothly, while
     // the turn changes (no black attack backdrop, no extra wait).
     const idleTurns = idleTrianglesToTurn(victim, attacker, strikers);
+    chargeSlowShapes(attacker);
+    if (strikers !== null) chargeSlowShapes(victim, strikers);
+    refreshElectric(); // charged Squares now paint their target
     inputLocked = false;
     endTurn({ redeal: options.redeal === true });
     for (const tri of idleTurns) turnTriangle(tri, tri.userData.token);
@@ -4519,7 +5585,10 @@ async function finishMove(options = {}) {
   // If the twist moved attackers but none of them can hit, the twist-strike
   // part is skipped, yet the mover's Triangles on the turned slice still turn.
   if (hasStrike) await runAttackPhase(attacker, victim, strikers);
-  else if (strikers !== null) await turnIdleTriangles(victim, strikers);
+  else if (strikers !== null) {
+    await turnIdleTriangles(victim, strikers);
+    await runSlowAttacks(victim, strikers);
+  }
   await runAttackPhase(victim, attacker);
   if (bombsDue) await runArmedBombs(attacker);
   await endTurn({ redeal: options.redeal === true });
@@ -4574,7 +5643,7 @@ settingsButton.addEventListener("click", () => {
   settingsButton.setAttribute("aria-expanded", "true");
   // Main menu only makes sense in a game, and not in the middle of an attack.
   mainMenuButton.hidden = screen !== "game";
-  mainMenuButton.disabled = inputLocked;
+  mainMenuButton.disabled = inputLocked && !gameOver;
 });
 
 // Idle spin: on/off, saved.
@@ -4619,7 +5688,7 @@ controlsButton.addEventListener("click", () => {
 const mainMenuButton = document.getElementById("main-menu-button");
 let mainMenuConfirmTimer = 0;
 mainMenuButton.addEventListener("click", () => {
-  if (inputLocked) return;
+  if (inputLocked && !gameOver) return;
   if (!mainMenuButton.classList.contains("confirm")) {
     mainMenuButton.classList.add("confirm");
     mainMenuButton.textContent = "Leave game?";
@@ -4687,6 +5756,11 @@ function paintSticker(sticker) {
   // The sticker becomes one flat color (white tint x a flat-color texture).
   let css = key !== null ? PAINT_CSS[key] : "#" + cellColorFor(sticker).getHexString();
   if (preview !== undefined) css = mixCss(css, PREVIEW_TINT_CSS[preview ? 1 : 0][currentPlayer], preview ? 0.92 : 0.7);
+  // Twist preview: attack squares in the current player's range tint, protect
+  // squares in a light shield blue.
+  const twistMark = twistPreview.get(sticker);
+  if (twistMark === "attack") css = mixCss(css, RANGE_CSS[currentPlayer], 0.8);
+  else if (twistMark === "protect") css = mixCss(css, "#9fe3ff", 0.75);
   sticker.material.map = textureForCss(css);
   sticker.material.color.setRGB(1, 1, 1);
 }
@@ -4835,7 +5909,7 @@ function unfoldPointOnto(src, dstFaceNormal, dstPos) {
   const k = _tmpA.crossVectors(ns, nd);
   if (k.lengthSq() < 1e-6) return stickerWorldPos(src, new THREE.Vector3());
   k.normalize();
-  const half = SPACING + CUBIE_SIZE / 2; // 1.5 on a 3×3×3: the outer face plane
+  const half = (cubeSize * SPACING) / 2; // the outer face plane: 1.5 on a 3×3×3
   const ps = stickerWorldPos(src, new THREE.Vector3());
   // Project onto the shared-edge line, then rotate the leftover 90°.
   const pivot = k.clone().multiplyScalar(ps.dot(k)).addScaledVector(ns, half).addScaledVector(nd, half);
@@ -4868,7 +5942,7 @@ function walkPath(start, first, neighborMap, straightFn) {
   const path = [start, first];
   let prev = start;
   let cur = first;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 4 * cubeSize + 8; i++) {
     const nxt = continueAlong(prev, cur, neighborMap, straightFn);
     if (!nxt) return path;
     if (nxt === start) return path; // closed loop (caller will wrap)
@@ -4878,6 +5952,14 @@ function walkPath(start, first, neighborMap, straightFn) {
     cur = nxt;
   }
   return path;
+}
+
+function straightBeltLength(size) {
+  return 4 * size;
+}
+
+function diagonalBeltLength(size) {
+  return 3 * size;
 }
 
 function collectLoops(neighborMap, straightFn, expectedLength) {
@@ -4933,8 +6015,10 @@ let faceDiagonals = [];
 
 function rebuildBelts() {
   rebuildAdjacency();
-  straightBelts = collectLoops(cardNeighbors, isStraightCardinal, 12);
-  diagonalBelts = collectLoops(diagNeighbors, isStraightDiagonal, 9);
+  // Belt lengths for a cube with S cubies per edge: a straight belt (rook
+  // path) is 4 * S stickers long, a diagonal belt (bishop path) is 3 * S.
+  straightBelts = collectLoops(cardNeighbors, isStraightCardinal, straightBeltLength(cubeSize));
+  diagonalBelts = collectLoops(diagNeighbors, isStraightDiagonal, diagonalBeltLength(cubeSize));
   faceDiagonals = collectFaceDiagonals();
 }
 
@@ -4988,6 +6072,181 @@ function triangleTargets(sticker, heading = sticker.userData.heading || 0) {
   return line;
 }
 
+/** True for the two Supporter shapes that shield friendly shapes: Flag (+) and Beacon (x). */
+function isProtectorShape(shapeId) {
+  return shapeId === "flag" || shapeId === "beacon";
+}
+
+/**
+ * The 4 squares a supporter protects: a Flag protects its 4 straight (cardinal)
+ * neighbors, a Beacon its 4 diagonal neighbors. Neighbors wrap across cube
+ * edges, exactly like the Plus and Cross neighbor maps.
+ */
+function getFlagProtectedSquares(flag, heading = flag.userData.heading || 0, shape = flag.userData.shape) {
+  // Neighbor maps are rebuilt after every twist and new cube, so no rebuild here:
+  // this runs for every sticker on every board refresh.
+  const diagonal = shape === "beacon";
+  return ((diagonal ? diagNeighbors : cardNeighbors).get(flag) || []).slice();
+}
+
+const FLAG_MAX_CHARGES = 1;
+
+/** Restore the 1 protection hit of every live Flag / Beacon of `player`, at the start of their turn. */
+function rechargeFlags(player) {
+  let changed = false;
+  for (const flag of stickers) {
+    if (isProtectorShape(flag.userData.shape) && flag.userData.owner === player && flag.userData.token && flag.userData.hp > 0) {
+      if (flagChargesOf(flag) < FLAG_MAX_CHARGES) changed = true;
+      flag.userData.flagCharges = FLAG_MAX_CHARGES;
+    }
+  }
+  if (changed) refreshElectric();
+}
+
+function flagChargesOf(flag) {
+  return flag.userData.flagCharges === undefined ? FLAG_MAX_CHARGES : flag.userData.flagCharges;
+}
+
+function isLiveFlag(flag, owner) {
+  return (
+    isProtectorShape(flag.userData.shape) &&
+    flag.userData.owner === owner &&
+    !!flag.userData.token &&
+    flag.userData.hp > 0 &&
+    flagChargesOf(flag) > 0
+  );
+}
+
+/** Strongest remaining charge among the friendly Flags that protect this square, or 0. */
+function protectionLevelOf(sticker, owner = sticker ? sticker.userData.owner : null) {
+  if (!sticker || (owner !== 0 && owner !== 1)) return 0;
+  if (!isOccupied(sticker) || sticker.userData.hp <= 0) return 0;
+  if (sticker.userData.owner !== owner) return 0;
+  let best = 0;
+  for (const flag of stickers) {
+    if (flag === sticker || !isLiveFlag(flag, owner)) continue;
+    if (getFlagProtectedSquares(flag).includes(sticker)) best = Math.max(best, flagChargesOf(flag));
+  }
+  return best;
+}
+
+/** Spend one hit of a covering friendly Flag: the one with the most charges left. */
+function spendFlagCharge(sticker) {
+  const owner = sticker.userData.owner;
+  let best = null;
+  for (const flag of stickers) {
+    if (flag === sticker || !isLiveFlag(flag, owner)) continue;
+    if (!getFlagProtectedSquares(flag).includes(sticker)) continue;
+    if (!best || flagChargesOf(flag) > flagChargesOf(best)) best = flag;
+  }
+  if (best) best.userData.flagCharges = flagChargesOf(best) - 1;
+  return best;
+}
+
+/**
+ * True when a friendly shape on `sticker` is protected by one of `owner`'s live
+ * Flags. A Flag never protects itself, and only shapes of the same owner count.
+ */
+function isProtectedByFriendlyFlag(sticker, owner = sticker ? sticker.userData.owner : null) {
+  if (!sticker || (owner !== 0 && owner !== 1)) return false;
+  if (!isOccupied(sticker) || sticker.userData.hp <= 0) return false;
+  if (sticker.userData.owner !== owner) return false;
+  for (const flag of stickers) {
+    if (flag === sticker || !isLiveFlag(flag, owner)) continue;
+    if (getFlagProtectedSquares(flag).includes(sticker)) return true;
+  }
+  return false;
+}
+
+const deflectLog = [];
+
+/** A crisp shield-deflect flash and sparks on a tile whose Flag shield held. */
+function deflectEffect(sticker) {
+  spendFlagCharge(sticker);
+  deflectLog.push({ face: sticker.userData.face, row: sticker.userData.row, col: sticker.userData.col, at: performance.now() });
+  if (deflectLog.length > 100) deflectLog.shift();
+  flashSticker(sticker, new THREE.Color(0xbfe9ff), 320);
+  const aura = sticker.userData.protectAura;
+  if (aura) aura.userData.deflectAt = performance.now();
+  if (particlesEnabled) {
+    stickerWorldPos(sticker, _partOrigin);
+    stickerWorldNormal(sticker, _partNormal);
+    spawnFlash(_partOrigin, _partNormal);
+    spawnBurst(_partOrigin, _partNormal, 0xdff4ff, { count: 14, speed: 2.6, gravity: 0, life: 0.4, size: 0.08 });
+  }
+}
+
+/**
+ * Diamond: the squares along its straight wrap-around belt, starting from the
+ * sticker and stepping in its facing direction (`dirSign` 1) or the opposite
+ * way (`dirSign` -1), up to 4 * S - 1 steps, across faces. Each step follows
+ * the straight neighbor that best continues the current direction.
+ */
+function diamondBeltLine(sticker, dirSign, heading = sticker.userData.heading || 0) {
+  // Belts are rebuilt after every twist and new cube. Rebuilding them here was
+  // very slow, because the hover preview calls this on every pointer move.
+  const dir = triangleDirection(sticker, new THREE.Vector3(), heading).multiplyScalar(dirSign);
+  const here = stickerWorldPos(sticker, new THREE.Vector3());
+  // Find the straight belt through this sticker that leaves it along `dir`.
+  let belt = null;
+  let nextIdx = -1;
+  let bestDot = 0.5;
+  for (const b of straightBelts) {
+    const i = b.indexOf(sticker);
+    if (i < 0) continue;
+    const n = b.length;
+    for (const j of [(i + 1) % n, (i - 1 + n) % n]) {
+      const d = stickerWorldPos(b[j], new THREE.Vector3()).sub(here).normalize().dot(dir);
+      if (d > bestDot) {
+        bestDot = d;
+        belt = b;
+        nextIdx = j;
+      }
+    }
+  }
+  if (!belt) return [];
+  const n = belt.length;
+  const i = belt.indexOf(sticker);
+  const step = nextIdx === (i + 1) % n ? 1 : -1;
+  const line = [];
+  for (let k = 1; k <= Math.min(4 * cubeSize - 1, n - 1); k++) {
+    line.push(belt[(((i + step * k) % n) + n) % n]);
+  }
+  return line;
+}
+
+/** The first enemy shape along a Diamond line, or null. Friendly shapes and empty squares do not block. */
+function firstEnemyOnLine(line, owner) {
+  for (const sq of line) {
+    if (isOccupied(sq) && sq.userData.hp > 0 && sq.userData.owner === 1 - owner) return sq;
+  }
+  return null;
+}
+
+/** Step distance and enemy of the first enemy along a Diamond line, or null. */
+function firstEnemyHitOnLine(line, owner) {
+  for (let i = 0; i < line.length; i++) {
+    const sq = line[i];
+    if (isOccupied(sq) && sq.userData.hp > 0 && sq.userData.owner === 1 - owner) return { target: sq, d: i + 1 };
+  }
+  return null;
+}
+
+/**
+ * Diamond target: the first enemy in front and the first enemy behind are found,
+ * then only the nearer one of the two is attacked. A tie goes to the front.
+ * Returns an array with 0 or 1 sticker, so attack, threat and range code all agree.
+ */
+function diamondTargets(sticker, heading = sticker.userData.heading || 0, owner = sticker.userData.owner) {
+  if (owner !== 0 && owner !== 1) owner = currentPlayer;
+  const front = firstEnemyHitOnLine(diamondBeltLine(sticker, 1, heading), owner);
+  const back = firstEnemyHitOnLine(diamondBeltLine(sticker, -1, heading), owner);
+  if (front && back) return [back.d < front.d ? back.target : front.target];
+  if (front) return [front.target];
+  if (back) return [back.target];
+  return [];
+}
+
 /**
  * The squares a shape on `sticker` attacks. By default it is the shape that
  * sits there; pass `shape` and `heading` to ask "what if I put this here?"
@@ -5007,7 +6266,18 @@ function attackTargetsFor(
     return (diagNeighbors.get(sticker) || []).filter((nb) => sameFace(sticker, nb));
   }
   if (shape === "triangle") return triangleTargets(sticker, heading);
+  if (shape === "diamond") return diamondTargets(sticker, heading);
+  if (shape === "square") return squareNeighborhood(sticker);
   return [];
+}
+
+/** Surrounding squares of a Square on the same face (up to 8: 4 cardinal + 4 diagonal, no wrap-around). */
+function squareNeighborhood(sticker) {
+  const out = [];
+  for (const nb of [...(cardNeighbors.get(sticker) || []), ...(diagNeighbors.get(sticker) || [])]) {
+    if (sameFace(sticker, nb) && !out.includes(nb)) out.push(nb);
+  }
+  return out;
 }
 
 /** How many of the opponent's attackers would hit this square next phase. */
@@ -5021,15 +6291,29 @@ function underAttackCount(sticker) {
   // count when they already belong to the current player. Neutrals are
   // owned by no one, so attackers from both sides count.
   if (occupied && !neutral && sticker.userData.owner !== victim) return 0;
+  // A shape protected by a friendly Flag is immune to every attack.
+  if (occupied && !neutral && isProtectedByFriendlyFlag(sticker, victim)) return 0;
   const enemy = 1 - victim;
   let n = 0;
   for (const other of stickers) {
     const attackerPlayer = other.userData.owner;
     if (attackerPlayer !== 0 && attackerPlayer !== 1) continue;
     if (!isAttackerShape(other.userData.shape)) continue;
+    if (isSlowShape(other.userData.shape)) continue; // Slow attackers are counted below, only when charged
     if (!other.userData.token || other.userData.hp <= 0) continue;
     if (!neutral && attackerPlayer !== enemy) continue;
     if (attackTargetsFor(other).includes(sticker)) n += 1;
+  }
+  // A charged enemy Square threatens the nearest enemy shape anywhere on the cube.
+  for (const other of stickers) {
+    if (!isSlowShape(other.userData.shape) || !other.userData.slowReady) continue;
+    const owner = other.userData.owner;
+    if (owner !== 0 && owner !== 1) continue;
+    if (!other.userData.token || other.userData.hp <= 0) continue;
+    if (!neutral && owner !== enemy) continue;
+    if (other.userData.shape === "diamond") {
+      if (diamondTargets(other).includes(sticker)) n += 1;
+    } else if (nearestEnemyFor(other, owner, true, squareRange()) === sticker) n += 1;
   }
   return n;
 }
@@ -5079,6 +6363,7 @@ function attackingPlayersOf(sticker) {
     const attackerPlayer = other.userData.owner;
     if (attackerPlayer !== 0 && attackerPlayer !== 1) continue;
     if (!isLiveAttacker(other, attackerPlayer)) continue;
+    if (isSlowShape(other.userData.shape) && !other.userData.slowReady) continue; // Slow attackers count only when charged
     if (twistingStickers.has(other)) continue; // its range is hidden while its slice turns
     if (occupied && !isHittableBy(sticker, attackerPlayer)) continue;
     if (attackTargetsFor(other).includes(sticker)) found[attackerPlayer] = true;
@@ -5266,8 +6551,19 @@ function refreshRangePaint() {
     if (player !== 0 && player !== 1) continue;
     if (!sticker.userData.token || sticker.userData.hp <= 0) continue;
     if (twistingStickers.has(sticker)) continue; // its range is hidden while its slice turns
-    for (const target of attackTargetsFor(sticker)) {
-      if (twistingStickers.has(target)) continue; // so is range painted onto the turning slice
+    // A Slow attacker only paints its target while it is charged.
+    const rangeTargets = isSlowShape(sticker.userData.shape) ? [] : attackTargetsFor(sticker).slice();
+    if (isSlowShape(sticker.userData.shape) && sticker.userData.slowReady) {
+      if (sticker.userData.shape === "diamond") {
+        rangeTargets.push(...diamondTargets(sticker));
+      } else {
+        const near = nearestEnemyFor(sticker, player, true, squareRange());
+        if (near) rangeTargets.push(near);
+      }
+    }
+    for (const target of rangeTargets) {
+      if (twistingStickers.has(target)) continue;
+      if (isOccupied(target) && target.userData.owner !== player && isProtectedByFriendlyFlag(target)) continue; // so is range painted onto the turning slice
       if (!target.userData.rangeFlags) target.userData.rangeFlags = [false, false];
       target.userData.rangeFlags[player] = true;
     }
@@ -5296,9 +6592,121 @@ function hidePreview() {
 /** Preview `sticker` and the squares `shapeId` would attack from it. */
 function showPreview(sticker, shapeId, heading) {
   hidePreview();
-  for (const target of attackTargetsFor(sticker, shapeId, heading)) previewState.set(target, false);
+  if (isProtectorShape(shapeId)) {
+    // The 4 squares this Flag (+) or Beacon (x) would protect.
+    for (const target of getFlagProtectedSquares(sticker, heading, shapeId)) previewState.set(target, false);
+  } else if (shapeId === "diamond") {
+    // The whole front and back belt, so the wrap-around line is visible.
+    for (const sign of [1, -1]) {
+      for (const sq of diamondBeltLine(sticker, sign, heading)) previewState.set(sq, false);
+    }
+  } else {
+    for (const target of attackTargetsFor(sticker, shapeId, heading)) previewState.set(target, false);
+  }
   previewState.set(sticker, true);
   for (const target of previewState.keys()) paintSticker(target);
+}
+
+// --- Flag protection aura -----------------------------------------------------
+// Friendly shapes protected by a live friendly Flag show a subtle shield ring on
+// their tile. It is rebuilt whenever the board changes, and its GPU resources are
+// freed when it goes away.
+// Shared geometries: a hemisphere dome arching up along +Z, and a rim ring.
+const PROTECT_DOME_GEOM = new THREE.SphereGeometry(0.46, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2);
+const PROTECT_RIM_GEOM = new THREE.RingGeometry(0.43, 0.475, 40);
+const PROTECT_LEVELS = { 1: [0.34, 0.85] };
+let protectAuraCount = 0;
+
+function makeProtectAura(player) {
+  const group = new THREE.Group();
+  group.name = "protectAura";
+  const dome = new THREE.Mesh(
+    PROTECT_DOME_GEOM,
+    new THREE.MeshBasicMaterial({
+      color: 0x9fdcff, transparent: true, opacity: 0.34, depthWrite: false,
+      side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false,
+    }),
+  );
+  dome.position.z = 0.012;
+  dome.renderOrder = 5;
+  dome.raycast = () => {};
+  const rim = new THREE.Mesh(
+    PROTECT_RIM_GEOM,
+    new THREE.MeshBasicMaterial({ color: 0xe8fbff, transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false }),
+  );
+  rim.position.z = 0.012;
+  rim.renderOrder = 6;
+  rim.raycast = () => {};
+  group.add(dome, rim);
+  group.userData = { dome, rim, ring: rim, glow: dome, deflectAt: 0, level: 3 };
+  protectAuraCount++;
+  return group;
+}
+
+function removeProtectAura(sticker) {
+  const aura = sticker.userData.protectAura;
+  if (!aura) return;
+  if (aura.parent) aura.parent.remove(aura);
+  aura.traverse((part) => {
+    if (part.material) part.material.dispose();
+  });
+  sticker.userData.protectAura = null;
+  protectAuraCount--;
+}
+
+/** Add or remove shield rings so they match the current protection. */
+function refreshProtectionAuras() {
+  for (const sticker of stickers) {
+    let want =
+      isOccupied(sticker) &&
+      sticker.userData.hp > 0 &&
+      !isProtectorShape(sticker.userData.shape) &&
+      isProtectedByFriendlyFlag(sticker) &&
+      !twistingStickers.has(sticker);
+    // Wait for a stamp-in animation on this square, or on a Flag that protects it.
+    if (want && sticker.userData.stamping) want = false;
+    if (want) {
+      const owner = sticker.userData.owner;
+      for (const flag of stickers) {
+        if (flag.userData.stamping && isLiveFlag(flag, owner) && getFlagProtectedSquares(flag).includes(sticker)) {
+          want = false;
+          break;
+        }
+      }
+    }
+    if (want && !sticker.userData.protectAura) {
+      const aura = makeProtectAura(sticker.userData.owner);
+      sticker.add(aura);
+      sticker.userData.protectAura = aura;
+    } else if (!want && sticker.userData.protectAura) {
+      removeProtectAura(sticker);
+    }
+  }
+}
+
+/** Dome brightness follows the remaining Flag charges, plus a bright flash right after a deflect. */
+function updateProtectionAuras(time) {
+  for (const sticker of stickers) {
+    const aura = sticker.userData.protectAura;
+    if (!aura) continue;
+    const level = protectionLevelOf(sticker) || 1;
+    const [fill, rimOp] = PROTECT_LEVELS[level] || PROTECT_LEVELS[1];
+    const pulse = 0.5 + 0.5 * Math.sin(time * 2.4);
+    let domeOp = fill * (0.9 + 0.2 * pulse);
+    let ringOp = rimOp * (0.9 + 0.1 * pulse);
+    let scale = 1 + 0.015 * pulse;
+    const since = performance.now() - aura.userData.deflectAt;
+    if (aura.userData.deflectAt && since < 450) {
+      const k = 1 - since / 450;
+      domeOp = Math.min(0.9, domeOp + 0.5 * k);
+      ringOp = Math.min(1, ringOp + 0.3 * k);
+      scale += 0.12 * k;
+    }
+    aura.userData.dome.material.opacity = domeOp;
+    aura.userData.rim.material.opacity = ringOp;
+    aura.userData.level = level;
+    aura.scale.setScalar(scale);
+  }
 }
 
 function refreshElectric() {
@@ -5315,6 +6723,7 @@ function refreshElectric() {
   rebuildElectricMeshes();
   refreshRangePaint();
   refreshSquareDetails();
+  refreshProtectionAuras();
 }
 
 // Each bolt is three stacked tubes: a soft wide glow in the player's color,
@@ -5523,7 +6932,7 @@ function boltPolyline(a, b, phase) {
     // The wiggle fades to nothing at both ends, so joints stay clean.
     const k = along[i] / total;
     const wave = Math.sin(along[i] * 9 + phase) * Math.sin(k * Math.PI);
-    out.push(pts[i].clone().addScaledVector(side, wave * BOLT_ZIG));
+    out.push(pts[i].clone().addScaledVector(side, wave * BOLT_ZIG * boltZigBoost));
   }
   return out;
 }
@@ -5639,7 +7048,7 @@ function updateElectricFx(time) {
       // Face the ring outward with the sticker.
       child.quaternion.copy(sticker.getWorldQuaternion(_tmpQ));
       const pulse = 0.85 + 0.15 * Math.sin(time * 8 + child.position.x * 3);
-      child.scale.setScalar(pulse);
+      child.scale.setScalar(pulse * (winSurge > 0 && winStickerSet.has(sticker) ? 1 + winSurge * 1.3 : 1));
       if (child.material) child.material.opacity = 0.45 + 0.35 * (0.5 + 0.5 * Math.sin(time * 10));
     } else if (data.kind === "orb" && data.sticker) {
       const sticker = data.sticker;
@@ -5647,23 +7056,32 @@ function updateElectricFx(time) {
       stickerWorldNormal(sticker, _tmpN);
       child.position.addScaledVector(_tmpN, BOLT_LIFT + 0.12);
       const beat = 1 + 0.1 * Math.sin(time * 7 + sticker.id);
-      child.scale.setScalar(beat);
+      child.scale.setScalar(beat * (winSurge > 0 && winStickerSet.has(sticker) ? 1 + winSurge * 0.9 : 1));
       const halo = child.getObjectByName("orbHalo");
       if (halo) halo.material.opacity = 0.55 + 0.3 * (0.5 + 0.5 * Math.sin(time * 9 + sticker.id));
     } else if (data.a && data.b) {
+      // While the win film overloads the winning row, its bolts are fatter,
+      // wiggle much more and crackle faster.
+      const boosted = winSurge > 0 && winStickerSet.has(data.a) && winStickerSet.has(data.b);
       const key = data.a.id + "-" + data.b.id + "-" + data.phase;
       if (key !== lastKey) {
-        points = boltPolyline(data.a, data.b, data.phase + time * 9);
+        boltZigBoost = boosted ? 1 + 4 * winSurge : 1;
+        points = boltPolyline(data.a, data.b, data.phase + time * (boosted ? 9 + 55 * winSurge : 9));
+        boltZigBoost = 1;
         lastKey = key;
       }
       child.geometry.dispose();
-      child.geometry = polylineTube(points, data.radius);
+      child.geometry = polylineTube(points, data.radius * (boosted ? 1 + 1.6 * winSurge : 1));
     }
   }
   // The materials are shared between bolts, so flicker them once.
   const flicker = 0.85 + 0.15 * Math.abs(Math.sin(time * 14));
   for (const mat of _boltCoreMats) mat.opacity = flicker;
   for (const mat of _boltGlowMats) mat.opacity = 0.3 + 0.12 * Math.abs(Math.sin(time * 9));
+  if (winSurge > 0 && winInfo) {
+    _boltCoreMats[winInfo.player].opacity = 1;
+    _boltGlowMats[winInfo.player].opacity = 0.35 + 0.55 * winSurge;
+  }
 }
 
 // --- Attack phase -----------------------------------------------------------
@@ -6063,6 +7481,7 @@ function popDestroy(sticker) {
       resolve();
       return;
     }
+    countDestroyed(sticker);
     spawnDestroyBurst(sticker);
     animateDestroyPop(token, () => {
       clearStickerMark(sticker);
@@ -6114,6 +7533,7 @@ function animateDestroyPop(token, done) {
 function popDestroyDetached(sticker) {
   return new Promise((resolve) => {
     const token = sticker.userData.token;
+    countDestroyed(sticker);
     spawnDestroyBurst(sticker);
     sticker.userData.token = null;
     sticker.userData.owner = null;
@@ -6194,6 +7614,11 @@ function animateAttacker(attacker, victimPlayer) {
       landed = true;
       for (const target of targets) {
         if (!isHittableBy(target, attacker.userData.owner)) continue;
+        if (isProtectedByFriendlyFlag(target)) {
+          // A friendly Flag shields this shape: no damage, just a deflect.
+          deflectEffect(target);
+          continue;
+        }
         flashSticker(target, PLAYER_COLORS[attacker.userData.owner], 260);
         if (target.userData.token) shakeToken(target.userData.token, 220);
         if (target.userData.shield) {
@@ -6302,14 +7727,432 @@ function isLiveAttacker(sticker, player) {
  * next one. The camera stays where the player has it. Placing and twisting
  * are blocked for the whole phase (inputLocked).
  */
+// --- Slow shapes and the missile attack -------------------------------------------
+// A Slow shape (the Square) works every second attack turn of its owner:
+//   charging turn: it charges up (slowReady = true) and does not fire,
+//   firing turn:   if a hittable enemy exists it fires a missile and goes back
+//                  to charging (slowReady = false). With no enemy to hit it
+//                  stays charged and waits for one.
+// The Square fires at the nearest hittable enemy shape anywhere on the cube.
+
+/** The nearest hittable enemy of `player` to `from`, by 3D distance (ties: earliest placed, then lowest index). */
+// A Square reaches enemies within one cube side: cubeSize cubie pitches.
+function squareRange() {
+  return cubeSize * SPACING + 1e-3;
+}
+
+function nearestEnemyFor(from, player, skipProtected = false, maxDist = Infinity) {
+  const origin = stickerWorldPos(from, new THREE.Vector3());
+  let best = null;
+  let bestDist = Infinity;
+  for (const other of stickers) {
+    if (other === from) continue;
+    if (!isHittableBy(other, player)) continue;
+    // Only real enemy shapes count (an empty shield is not a shape).
+    if (!isOccupied(other) || other.userData.owner !== 1 - player) continue;
+    if (skipProtected && isProtectedByFriendlyFlag(other)) continue;
+    const d = stickerWorldPos(other, new THREE.Vector3()).distanceTo(origin);
+    if (d > maxDist) continue;
+    if (d < bestDist - 1e-6 || (Math.abs(d - bestDist) <= 1e-6 && best && tieBefore(other, best))) {
+      best = other;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+function tieBefore(a, b) {
+  const pa = a.userData.placedAt || 0;
+  const pb = b.userData.placedAt || 0;
+  if (pa !== pb) return pa < pb;
+  return stickers.indexOf(a) < stickers.indexOf(b);
+}
+
+function isLiveSlow(sticker, player) {
+  return (
+    sticker.userData.owner === player &&
+    !!sticker.userData.token &&
+    sticker.userData.hp > 0 &&
+    isSlowShape(sticker.userData.shape)
+  );
+}
+
+/** Does `player` have a Slow shape (optionally only on `only`) that is charged and has a target? */
+function slowReadyToFire(player, only = null) {
+  return stickers.some(
+    (s) => (only === null || only.has(s)) && isLiveSlow(s, player) &&
+      s.userData.slowReady &&
+      (s.userData.shape === "diamond"
+        ? diamondTargets(s).some((t) => isHittableBy(t, player) && !isProtectedByFriendlyFlag(t))
+        : nearestEnemyFor(s, player, true, squareRange()) !== null),
+  );
+}
+
+/** A charging turn with no attack phase: every charging Slow shape of `player` charges up. */
+function chargeSlowShapes(player, only = null) {
+  for (const s of stickers) {
+    if ((only === null || only.has(s)) && isLiveSlow(s, player) && !s.userData.slowReady) s.userData.slowReady = true;
+  }
+}
+
+// Charged Squares show a small bright pip and a pulsing ring on top, so you can
+// tell at a glance which ones fire next.
+const CHARGE_PIP_GEOM = new THREE.CircleGeometry(0.075, 20);
+const CHARGE_RING_GEOM = new THREE.RingGeometry(0.13, 0.175, 28);
+const chargeMats = PLAYER_COLORS.map(
+  (color) =>
+    new THREE.MeshBasicMaterial({
+      color: color.clone().lerp(new THREE.Color(0xffffff), 0.8),
+      toneMapped: false,
+      transparent: true,
+      opacity: 1,
+      depthWrite: false,
+    }),
+);
+
+function updateChargeIndicators(time) {
+  const pulse = 0.5 + 0.5 * Math.sin(time * 7);
+  for (const sticker of stickers) {
+    const token = sticker.userData.token;
+    if (!token) continue;
+    const charged =
+      isSlowShape(sticker.userData.shape) && !!sticker.userData.slowReady && sticker.userData.hp > 0 && !token.userData.animating;
+    let marker = token.getObjectByName("chargeMarker");
+    if (charged && !marker) {
+      marker = new THREE.Group();
+      marker.name = "chargeMarker";
+      const mat = chargeMats[sticker.userData.owner === 1 ? 1 : 0];
+      const pip = new THREE.Mesh(CHARGE_PIP_GEOM, mat);
+      const ring = new THREE.Mesh(CHARGE_RING_GEOM, mat);
+      for (const m of [pip, ring]) {
+        m.position.z = SHAPE_DEPTH / 2 + 0.012;
+        m.renderOrder = 4;
+        m.raycast = () => {};
+      }
+      ring.name = "chargeRing";
+      marker.add(pip, ring);
+      token.add(marker);
+    }
+    if (marker) {
+      marker.visible = charged;
+      const ring = marker.getObjectByName("chargeRing");
+      if (ring && charged) ring.scale.setScalar(1 + 0.22 * pulse);
+    }
+  }
+}
+
+// Missile timings (snappy: the whole attack is well under half a second).
+const MISSILE_SHRINK_MS = 78;
+const MISSILE_POP_MS = 60;
+const MISSILE_FLIGHT_MS = 190;
+const MISSILE_TRAIL_DOTS = 16;
+let missileTimeScale = 1; // test only: below 1 slows the missile animation for screenshots
+
+const missileGroup = new THREE.Group();
+scene.add(missileGroup);
+
+/** A sleek pointed dart in the player's color, nose along +Z, with a glowing engine at the back. */
+function makeMissile(player) {
+  const group = new THREE.Group();
+  const color = PLAYER_COLORS[player];
+  const body = new THREE.Mesh(
+    new THREE.ConeGeometry(0.1, 0.46, 12),
+    new THREE.MeshBasicMaterial({ color: color.clone(), toneMapped: false }),
+  );
+  body.rotation.x = Math.PI / 2; // cone tip (+Y) turns to +Z
+  const outline = new THREE.Mesh(
+    new THREE.ConeGeometry(0.1 + 0.026, 0.46 + 0.06, 12),
+    new THREE.MeshBasicMaterial({ color: 0x141414, toneMapped: false, side: THREE.BackSide }),
+  );
+  outline.rotation.x = Math.PI / 2;
+  const engine = new THREE.Mesh(
+    new THREE.SphereGeometry(0.085, 12, 8),
+    new THREE.MeshBasicMaterial({ color: 0xfff4c2, toneMapped: false }),
+  );
+  engine.position.z = -0.23;
+  const glow = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: starDot,
+      color: color.clone().lerp(new THREE.Color(0xffffff), 0.5),
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    }),
+  );
+  glow.scale.set(0.8, 0.8, 1);
+  glow.position.z = -0.26;
+  for (const part of [body, outline, engine, glow]) part.raycast = () => {};
+  group.add(outline, body, engine, glow);
+  group.raycast = () => {};
+  return group;
+}
+
+function disposeObjectTree(root) {
+  root.traverse((part) => {
+    if (part.geometry && !MISSILE_SHARED_GEOMS.has(part.geometry)) part.geometry.dispose();
+    if (part.material) part.material.dispose();
+  });
+}
+const MISSILE_SHARED_GEOMS = new Set([CHARGE_PIP_GEOM, CHARGE_RING_GEOM]);
+
+/**
+ * The curved path of a missile from `from` to `to`. It leaves along the
+ * attacker's sticker normal, swings out and around the cube through waypoints
+ * that sit safely outside the cube, and dives nose-first onto the target along
+ * the target's normal. A smooth centripetal spline through those waypoints is
+ * checked against the cube and pushed further out until the whole flight stays
+ * outside it, even when the target is on the opposite face.
+ */
+const MISSILE_CLEARANCE = 0.3; // how far outside the cube's surface the flight must stay
+
+function cubeOuterHalf() {
+  return (cubeSize * SPACING) / 2 + SHAPE_LIFT + SHAPE_DEPTH;
+}
+
+/** Is `q` inside the cube (plus a margin)? */
+function insideCube(q, margin) {
+  const h = cubeOuterHalf() + margin;
+  return Math.abs(q.x) < h && Math.abs(q.y) < h && Math.abs(q.z) < h;
+}
+
+function missileCurve(from, to) {
+  const n0 = stickerWorldNormal(from, new THREE.Vector3());
+  const n2 = stickerWorldNormal(to, new THREE.Vector3());
+  const p0 = stickerWorldPos(from, new THREE.Vector3()).addScaledVector(n0, SHAPE_LIFT + SHAPE_DEPTH + 0.08);
+  const p2 = stickerWorldPos(to, new THREE.Vector3()).addScaledVector(n2, SHAPE_LIFT + SHAPE_DEPTH * 0.5);
+  const h = cubeOuterHalf();
+  const launch = p0.clone().addScaledVector(n0, 0.6);
+  const dive = p2.clone().addScaledVector(n2, 0.75);
+  const dot = n0.dot(n2);
+  let waypoints;
+  if (dot > 0.9) {
+    // Same face: a small hop over the surface.
+    waypoints = [launch, dive];
+  } else if (dot > -0.9) {
+    // Neighboring faces: out, around the shared edge, and down.
+    const corner = launch.clone().addScaledVector(n2, launch.clone().sub(dive).dot(n2) * -1);
+    waypoints = [launch, corner, dive];
+  } else {
+    // Opposite faces: swing around the side of the cube.
+    let side = new THREE.Vector3(0, 1, 0);
+    if (Math.abs(side.dot(n0)) > 0.9) side.set(1, 0, 0);
+    side.addScaledVector(n0, -side.dot(n0)).normalize();
+    const midA = launch.clone().addScaledVector(side, 2 * h + 0.6);
+    const midB = dive.clone().addScaledVector(side, 2 * h + 0.6);
+    waypoints = [launch, midA, midB, dive];
+  }
+  let curve = null;
+  for (let attempt = 0; attempt < 14; attempt++) {
+    const pts = [p0, ...waypoints, p2];
+    curve = new THREE.CatmullRomCurve3(pts, false, "centripetal", 0.5);
+    let clear = true;
+    for (let k = 1; k < 80 && clear; k++) {
+      const q = curve.getPoint(k / 80);
+      // The launch and dive legs may be close to their own sticker; only the
+      // middle of the flight has to clear the cube generously.
+      if (insideCube(q, k < 6 || k > 74 ? -0.02 : MISSILE_CLEARANCE)) clear = false;
+    }
+    if (clear) break;
+    // Push every waypoint further away from the cube's center.
+    waypoints = waypoints.map((w) => {
+      const out = w.clone();
+      if (out.lengthSq() < 1e-6) out.copy(n0);
+      return out.multiplyScalar(1.12);
+    });
+  }
+  return { curve, p0, p2, n0, n2 };
+}
+
+/** Point on a missile path at t (0..1). */
+function missilePoint(path, t) {
+  return path.curve.getPoint(Math.min(1, Math.max(0, t)));
+}
+
+/** Animate a value from 0 to 1 over `ms`, calling `step(u)` each frame. */
+function animateMs(ms, step) {
+  return new Promise((resolve) => {
+    const start = performance.now();
+    function frame(now) {
+      const u = Math.min(1, ((now - start) * missileTimeScale) / ms);
+      step(u);
+      if (u < 1) requestAnimationFrame(frame);
+      else resolve();
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+/**
+ * Reusable missile attack (the Square now, the Diamond later):
+ * the attacker shrinks a little, pops up, and on the pop a small missile
+ * launches along the sticker normal, arcs over the cube and dives nose-first
+ * into `target`. `onImpact` runs when the missile hits.
+ */
+async function missileWindup(attacker) {
+  const token = attacker.userData.token;
+  if (!token) return;
+  token.userData.animating = true;
+  await animateMs(MISSILE_SHRINK_MS, (u) => token.scale.setScalar(1 - 0.22 * (1 - (1 - u) * (1 - u))));
+  await animateMs(MISSILE_POP_MS, (u) => {
+    // 0.78 -> 1.16 -> 1.0
+    const sc = u < 0.55 ? 0.78 + (1.16 - 0.78) * (u / 0.55) : 1.16 - 0.16 * ((u - 0.55) / 0.45);
+    token.scale.setScalar(sc);
+  });
+  token.scale.setScalar(1);
+  token.userData.animating = false;
+}
+
+async function launchMissileAttack(attacker, target, onImpact, windup = true) {
+  if (windup) await missileWindup(attacker);
+  const player = attacker.userData.owner === 1 ? 1 : 0;
+
+  const path = missileCurve(attacker, target);
+  const { p0 } = path;
+  const missile = makeMissile(player);
+  missile.position.copy(p0);
+  missileGroup.add(missile);
+  const trail = [];
+  for (let i = 0; i < MISSILE_TRAIL_DOTS; i++) {
+    const dot = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: starDot,
+        color: PLAYER_COLORS[player].clone().lerp(new THREE.Color(0xffffff), 0.35),
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      }),
+    );
+    dot.raycast = () => {};
+    missileGroup.add(dot);
+    trail.push(dot);
+  }
+  const history = [];
+  const up = new THREE.Vector3(0, 0, 1);
+  await animateMs(MISSILE_FLIGHT_MS, (u) => {
+    const t = u * u * (3 - 2 * u) * 0.35 + u * 0.65; // quick launch, still fast at the end
+    const pos = missilePoint(path, Math.min(1, t));
+    const ahead = missilePoint(path, Math.min(1, t + 0.02));
+    const dir = ahead.sub(pos);
+    if (dir.lengthSq() > 1e-8) missile.quaternion.setFromUnitVectors(up, dir.normalize());
+    missile.position.copy(pos);
+    history.unshift(pos.clone());
+    if (history.length > MISSILE_TRAIL_DOTS + 1) history.pop();
+    trail.forEach((dot, i) => {
+      const h = history[Math.min(history.length - 1, i + 1)];
+      const fade = 1 - i / MISSILE_TRAIL_DOTS;
+      if (i + 1 >= history.length) {
+        dot.material.opacity = 0; // not reached yet: never show a dot at the world origin
+        return;
+      }
+      dot.position.copy(h);
+      dot.material.opacity = 0.95 * fade;
+      dot.scale.setScalar(0.12 + 0.42 * fade);
+    });
+  });
+  missileGroup.remove(missile);
+  disposeObjectTree(missile);
+  for (const dot of trail) {
+    missileGroup.remove(dot);
+    dot.material.dispose();
+  }
+  // Impact: a crisp flash and sparks on the target.
+  stickerWorldPos(target, _partOrigin);
+  stickerWorldNormal(target, _partNormal);
+  spawnFlash(_partOrigin, _partNormal);
+  if (particlesEnabled) {
+    spawnBurst(_partOrigin, _partNormal, PLAYER_COLORS[player], { count: 12, speed: 2.2, gravity: 3, life: 0.4, size: 0.12 });
+  }
+  if (attacker.userData.token) attacker.userData.token.userData.animating = false;
+  if (onImpact) await onImpact();
+}
+
+/** Remove any missile still in flight (new game / back to the title). */
+function clearMissiles() {
+  while (missileGroup.children.length) {
+    const child = missileGroup.children[0];
+    missileGroup.remove(child);
+    disposeObjectTree(child);
+  }
+}
+
+/** Apply 1 damage from a missile to `target`. */
+async function missileHit(target, attacker) {
+  if (!isOccupied(target) || target.userData.hp <= 0) return;
+  if (isProtectedByFriendlyFlag(target)) {
+    deflectEffect(target);
+    return;
+  }
+  flashSticker(target, PLAYER_COLORS[attacker.userData.owner === 1 ? 1 : 0], 260);
+  if (target.userData.token) shakeToken(target.userData.token, 220);
+  target.userData.hp -= 1;
+  if (target.userData.hp <= 0) {
+    if (target.userData.shape === "bomb") await explodeBomb(target, false);
+    else await popDestroy(target);
+  } else {
+    if (target.userData.token) setTokenDamage(target.userData.token, damageStageOf(target));
+    spawnHitBurst(target, attacker);
+  }
+  refreshElectric();
+}
+
+/**
+ * The Slow shapes of `player` take their turn in an attack phase, oldest first:
+ * charging ones charge up; charged ones fire at the nearest enemy (if any).
+ */
+async function runSlowAttacks(player, only = null) {
+  const list = stickers
+    .filter((s) => (only === null || only.has(s)) && isLiveSlow(s, player))
+    .sort((a, b) => a.userData.placedAt - b.userData.placedAt);
+  for (const sq of list) {
+    if (!isLiveSlow(sq, player)) continue; // destroyed earlier in this phase
+    if (!sq.userData.slowReady) {
+      sq.userData.slowReady = true;
+      continue;
+    }
+    // Prefer the nearest enemy that a Flag does not protect. If every enemy is
+    // protected, keep the charge instead of wasting it.
+    if (sq.userData.shape === "diamond") {
+      // Diamond: the nearer first enemy in front or behind on its belt. If there
+      // is none, or it is protected by a Flag, keep the charge.
+      const dt = diamondTargets(sq).filter((t) => isHittableBy(t, player));
+      if (dt.length === 0 || isProtectedByFriendlyFlag(dt[0])) continue;
+      sq.userData.slowReady = false;
+      attackLog.push({ placedAt: sq.userData.placedAt, shape: "diamond", face: sq.userData.face, row: sq.userData.row, col: sq.userData.col, t: performance.now() });
+      await launchMissileAttack(sq, dt[0], () => missileHit(dt[0], sq));
+      await delay(ATTACK_PAUSE_MS);
+      continue;
+    }
+    const target = nearestEnemyFor(sq, player, true, squareRange());
+    if (!target) continue; // nothing to hit, out of range, or all protected: stays charged
+    sq.userData.slowReady = false;
+    attackLog.push({
+      placedAt: sq.userData.placedAt,
+      shape: sq.userData.shape,
+      face: sq.userData.face,
+      row: sq.userData.row,
+      col: sq.userData.col,
+      target: target.userData.face + target.userData.row + target.userData.col,
+      t: performance.now(),
+    });
+    if (attackLog.length > 200) attackLog.shift();
+    await launchMissileAttack(sq, target, () => missileHit(target, sq));
+    await delay(ATTACK_PAUSE_MS);
+  }
+}
+
 async function runAttackPhase(victimPlayer, attackerPlayer, only = null) {
   rebuildBelts();
   // `only` (a Set of stickers) limits the phase to those attackers: used for
   // the twist strike of the attackers on the turned slice.
   const queue = stickers
-    .filter((s) => (only === null || only.has(s)) && isLiveAttacker(s, attackerPlayer))
+    .filter((s) => (only === null || only.has(s)) && isLiveAttacker(s, attackerPlayer) && !isSlowShape(s.userData.shape))
     .sort((a, b) => a.userData.placedAt - b.userData.placedAt);
   if (queue.length === 0) {
+    await runSlowAttacks(attackerPlayer, only);
     refreshElectric();
     return;
   }
@@ -6338,9 +8181,21 @@ async function runAttackPhase(victimPlayer, attackerPlayer, only = null) {
       t: performance.now(),
     });
     if (attackLog.length > 200) attackLog.shift();
-    await animateAttacker(attacker, victimPlayer);
+    if (attacker.userData.shape === "square") {
+      // Square: one missile at one random adjacent enemy shape.
+      const target = targets[Math.floor(Math.random() * targets.length)];
+      attackLog[attackLog.length - 1].target = target.userData.face + target.userData.row + target.userData.col;
+      await launchMissileAttack(attacker, target, () => missileHit(target, attacker));
+    } else if (attacker.userData.shape === "diamond") {
+      // One shrink-pop, then one missile per target, fired together.
+      await missileWindup(attacker);
+      await Promise.all(targets.map((t) => launchMissileAttack(attacker, t, () => missileHit(t, attacker), false)));
+    } else {
+      await animateAttacker(attacker, victimPlayer);
+    }
     await delay(ATTACK_PAUSE_MS);
   }
+  await runSlowAttacks(attackerPlayer, only);
   rebuildBelts();
   refreshElectric();
 }
@@ -6425,9 +8280,9 @@ function computeTwist(cubie, normal, dragX, dragY) {
   const dragDir = best.candidate.clone().multiplyScalar(sign);
   const axis = new THREE.Vector3().crossVectors(normal, dragDir); // already unit length
   // The layer is every cubie at the same position along the turning axis.
-  const layerValue = Math.round(cubie.position.dot(axis) / SPACING);
+  const layerValue = snapGridCoord(cubie.position.dot(axis) / SPACING);
   const cubies = cubieMeshes.filter(
-    (child) => Math.round(child.position.dot(axis) / SPACING) === layerValue,
+    (child) => snapGridCoord(child.position.dot(axis) / SPACING) === layerValue,
   );
   return {
     axis,
@@ -6474,7 +8329,87 @@ function setTwistAngle(angle) {
 function dragTwist(dragX, dragY) {
   const along = dragX * activeTwist.screenDir.x + dragY * activeTwist.screenDir.y;
   setTwistAngle(along * activeTwist.radPerPx);
+  updateTwistPreview();
 }
+// --- Twist preview -----------------------------------------------------------
+// While a slice is dragged and held near a 90 degree snap (60 degrees or more,
+// the same angle that commits the turn), show which attack squares and Flag
+// protect squares would be active if the slice snapped there. The slice is
+// turned to the exact snap angle for a moment, the squares are computed from
+// the world positions, then it goes back to the drag angle, all before the
+// next frame is drawn. It is recomputed only when the snap target changes.
+const twistPreview = new Map(); // sticker -> "attack" or "protect"
+let twistPreviewKey = null;
+
+function clearTwistPreview() {
+  if (twistPreview.size === 0 && twistPreviewKey === null) return;
+  const old = [...twistPreview.keys()];
+  twistPreview.clear();
+  twistPreviewKey = null;
+  for (const sticker of old) paintSticker(sticker);
+}
+
+function updateTwistPreview() {
+  if (activeTwist === null || activeTwist.settle !== null) {
+    clearTwistPreview();
+    return;
+  }
+  const angle = activeTwist.angle;
+  const snap = Math.abs(angle) >= TWIST_COMMIT_ANGLE ? Math.sign(angle) : 0;
+  if (snap === 0) {
+    clearTwistPreview();
+    return;
+  }
+  const key = snap;
+  if (key === twistPreviewKey) return;
+  const old = [...twistPreview.keys()];
+  twistPreview.clear();
+  twistPreviewKey = key;
+
+  const pivot = activeTwist.pivot;
+  const saved = pivot.quaternion.clone();
+  pivot.quaternion.setFromAxisAngle(activeTwist.axis, snap * (Math.PI / 2));
+  pivot.updateMatrixWorld(true);
+  rebuildBelts();
+  const attack = new Set();
+  const protect = new Set();
+  for (const sticker of stickers) {
+    const player = sticker.userData.owner;
+    if (player !== 0 && player !== 1) continue;
+    if (!sticker.userData.token || sticker.userData.hp <= 0) continue;
+    const shape = sticker.userData.shape;
+    if (isProtectorShape(shape)) {
+      if (flagChargesOf(sticker) <= 0) continue;
+      for (const sq of getFlagProtectedSquares(sticker)) {
+        if (isOccupied(sq) && sq.userData.owner === player && sq !== sticker && !isProtectorShape(sq.userData.shape)) protect.add(sq);
+      }
+      continue;
+    }
+    if (isSlowShape(shape)) {
+      if (!sticker.userData.slowReady) continue;
+      if (shape === "diamond") {
+        for (const t of diamondTargets(sticker, sticker.userData.heading || 0, player)) attack.add(t);
+      } else {
+        const near = nearestEnemyFor(sticker, player, true, squareRange());
+        if (near) attack.add(near);
+      }
+      continue;
+    }
+    if (!isAttackerShape(shape)) continue;
+    for (const t of attackTargetsFor(sticker)) {
+      if (!isOccupied(t) || t.userData.owner !== player) attack.add(t);
+    }
+  }
+  pivot.quaternion.copy(saved);
+  pivot.updateMatrixWorld(true);
+  rebuildBelts();
+
+  for (const sq of attack) twistPreview.set(sq, "attack");
+  for (const sq of protect) if (!twistPreview.has(sq)) twistPreview.set(sq, "protect");
+  for (const sq of new Set([...old, ...twistPreview.keys()])) paintSticker(sq);
+}
+
+
 
 /**
  * Finger lifted. From 60 degrees on, the turn completes (animate to +-90);
@@ -6483,6 +8418,7 @@ function dragTwist(dragX, dragY) {
  * `cancel` forces the spring-back (e.g. a second finger touched the screen).
  */
 function releaseTwist(cancel = false) {
+  clearTwistPreview();
   const commit = !cancel && Math.abs(activeTwist.angle) >= TWIST_COMMIT_ANGLE;
   activeTwist.settle = {
     from: activeTwist.angle,
@@ -6526,15 +8462,16 @@ function finishTwist(commit) {
   for (const cubie of cubies) {
     cubeGroup.attach(cubie);
     cubie.position.set(
-      Math.round(cubie.position.x / SPACING) * SPACING,
-      Math.round(cubie.position.y / SPACING) * SPACING,
-      Math.round(cubie.position.z / SPACING) * SPACING,
+      snapGridPos(cubie.position.x),
+      snapGridPos(cubie.position.y),
+      snapGridPos(cubie.position.z),
     );
     snapQuaternion(cubie.quaternion);
   }
   cubeGroup.remove(pivot);
   activeTwist = null;
   twistingStickers = new Set();
+  clearTwistPreview();
 
   if (!commit) {
     // Sprang back: nothing moved, so just show the ranges and rows again.
@@ -6542,6 +8479,7 @@ function finishTwist(commit) {
     showJumpOutlines(); // a picked-up Horse still has its jump squares
   }
   if (commit) {
+    matchStats.twists += 1;
     refreshStickers();
     // A completed twist spends the whole turn. Offers stay the same.
     // The mover's attackers on the turned slice strike right away.
@@ -6560,9 +8498,9 @@ function refreshStickers() {
     const cubie = sticker.parent;
     const normal = stickerNormal(sticker);
     const entry = FACE_NORMALS.find((f) => f.normal.equals(normal));
-    const i = Math.round(cubie.position.x / SPACING);
-    const j = Math.round(cubie.position.y / SPACING);
-    const k = Math.round(cubie.position.z / SPACING);
+    const i = snapGridCoord(cubie.position.x / SPACING);
+    const j = snapGridCoord(cubie.position.y / SPACING);
+    const k = snapGridCoord(cubie.position.z / SPACING);
     const { row, col } = faceRowCol(entry.face, i, j, k);
     sticker.userData.face = entry.face;
     sticker.userData.row = row;
@@ -6676,7 +8614,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
 
   // Right-drag: free look. Middle-drag: dolly / zoom.
   if (event.button === 2 || event.button === 1) {
-    if (inputLocked && event.button === 1) return;
+    if (inputLocked && !gameOver && event.button === 1) return;
     markInput();
     renderer.domElement.setPointerCapture(event.pointerId);
     lookGesture = {
@@ -6695,7 +8633,12 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
   if (activeTwist !== null) return;
 
   const hit = hitOnCube(event);
-  if (!hit) return; // empty space: left-drag does nothing
+  if (!hit) {
+    // Empty space outside the cube: remember the press, so a plain click there
+    // can put down a picked-up Horse.
+    backgroundPress = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+    return; // empty space: left-drag does nothing
+  }
 
   renderer.domElement.setPointerCapture(event.pointerId);
   gesture = {
@@ -6779,6 +8722,16 @@ renderer.domElement.addEventListener("pointermove", (event) => {
 renderer.domElement.addEventListener("pointerup", (event) => {
   pointerPos.delete(event.pointerId);
 
+  if (backgroundPress !== null && backgroundPress.pointerId === event.pointerId) {
+    const moved = Math.hypot(event.clientX - backgroundPress.x, event.clientY - backgroundPress.y);
+    backgroundPress = null;
+    if (moved < TWIST_THRESHOLD && horseSel !== null && !inputLocked && activeTwist === null) {
+      dropHorseSelection();
+      markInput();
+      renderHand();
+    }
+  }
+
   if (lookGesture !== null && lookGesture.pointerIds.includes(event.pointerId)) {
     if (lookGesture.type === "touch") {
       lookGesture.pointerIds = lookGesture.pointerIds.filter((id) => id !== event.pointerId);
@@ -6813,8 +8766,7 @@ renderer.domElement.addEventListener("pointerup", (event) => {
   // a cubie body cannot place anything.
   if (!canPlaceShapeOn(sticker, selectedShapeId)) return;
 
-  if (selectedShapeId === "square") placeShield(sticker);
-  else placeShape(sticker, selectedShapeId, currentPlayer, placeHeading);
+  placeShape(sticker, selectedShapeId, currentPlayer, placeHeading);
   finishPlace();
 });
 
@@ -6859,7 +8811,7 @@ const COLOR_PRESETS = [
 const REMOVED_COLOR_WHITE = "#f2f2f2";
 const SIZE_MIN = 2;
 const SIZE_MAX = 11;
-const PLAYABLE_SIZES = [3]; // step 2 adds the others
+const PLAYABLE_SIZES = [2, 3, 4, 5]; // Cube size 2x2 to 5x5, default 3x3
 const OFFER_MIN = 1;
 const STYLE_IDS = ["rubik", "classic", "mono"];
 const STYLE_NAMES = { rubik: "Rubik", classic: "Classic", mono: "Monochrome" };
@@ -6867,9 +8819,12 @@ const STYLE_NAMES = { rubik: "Rubik", classic: "Classic", mono: "Monochrome" };
 // Circle, Plus, Cross and Triangle start ON. Every other shape (Square, and
 // any shape added later) starts OFF. Players can still toggle shapes during
 // the visit; a refresh goes back to these defaults.
+// Circle, Plus, Cross, Triangle, Flag and Diamond start ON. Rare shapes Horse and
+// Square start OFF. Players can still toggle shapes during the visit; a refresh
+// goes back to these defaults.
 const DEFAULT_ON_SHAPES = ["circle", "plus", "cross", "triangle"];
 function defaultBlockedShapes() {
-  return SHAPE_IDS.filter((id) => !DEFAULT_ON_SHAPES.includes(id));
+  return ACTIVE_SHAPE_IDS.filter((id) => !DEFAULT_ON_SHAPES.includes(id));
 }
 
 const DEFAULT_SETUP = {
@@ -6878,13 +8833,14 @@ const DEFAULT_SETUP = {
   colors: DEFAULT_PLAYER_HEX.slice(),
   offers: 3,
   blocked: defaultBlockedShapes(),
+  win: 3, // Win length: a number, or "full"
 };
 
 function sanitizeSetup(raw) {
   const out = { ...DEFAULT_SETUP, colors: DEFAULT_PLAYER_HEX.slice(), blocked: defaultBlockedShapes() };
   if (!raw || typeof raw !== "object") return out;
-  // Only 3 is playable until step 2; other saved sizes fall back to 3.
-  out.size = 3;
+  // Cube size 2..5; anything else falls back to the default 3.
+  out.size = PLAYABLE_SIZES.includes(Number(raw.size)) ? Number(raw.size) : 3;
   // The old "basic" style became "classic" (wood): migrate a saved value.
   if (raw.style === "basic") raw.style = "classic";
   if (STYLE_NAMES[raw.style]) out.style = raw.style;
@@ -6912,12 +8868,13 @@ function sanitizeSetup(raw) {
   // Shape list defaults above.
   // "all" stays "all". A number is clamped to 1..allowed (old 1–7 values migrate this way).
   out.offers = clampOffers(raw.offers, out.blocked);
+  out.win = clampWin(raw.win === undefined ? DEFAULT_SETUP.win : raw.win, out.size);
   return out;
 }
 
 /** How many shapes the offer row can show, given a blocked list. */
 function maxOffersFor(blocked) {
-  return Math.max(OFFER_MIN, SHAPE_IDS.length - blocked.length);
+  return Math.max(OFFER_MIN, ACTIVE_SHAPE_IDS.length - blocked.filter((id) => ACTIVE_SHAPE_IDS.includes(id)).length);
 }
 
 /**
@@ -6987,6 +8944,7 @@ function showScreen(name) {
     setHovered(null);
     handEl.replaceChildren();
   }
+  if (name !== "game" && menuCubeSize !== setup.size) rebuildMenuCubeForSize();
   if (name === "setup") renderSetup();
   layoutCubeView();
   // After the UI has laid out (title, buttons, hand, setup panel), place again.
@@ -7006,7 +8964,10 @@ function applySetupVisuals() {
 function startGame() {
   dropHorseSelection(); // take the jump outlines off the old cube first
   handToken += 1; // cancels any card slide still running from an earlier game
+  resetWinState(); // a new game: no report, no film, no glow, no lock
+  resetMatchStats();
   cubeSize = PLAYABLE_SIZES.includes(setup.size) ? setup.size : 3;
+  winTarget = clampWin(setup.win, cubeSize);
   offerCount = resolvedOffers();
   blockedShapes.clear();
   for (const id of setup.blocked) blockedShapes.add(id);
@@ -7014,6 +8975,7 @@ function startGame() {
   cubeStyle = CUBE_STYLES[setup.style] ? setup.style : "rubik";
   // Hide the menu cube and build a fresh game cube at the world origin.
   buildCube();
+  applySizeCamera();
   restyleStickers(stickers);
   rebuildBelts();
   refreshElectric();
@@ -7026,6 +8988,7 @@ function startGame() {
   hideGhost();
   hideUnderAttack();
   clearDebris();
+  clearMissiles();
   dealOffer();
   updateTurnUi();
   resetLook();
@@ -7040,7 +9003,9 @@ function startGame() {
 
 /** Back to the title: drop the game cube and bring the showcase cube back. */
 function leaveToTitle() {
-  if (inputLocked) return;
+  if (inputLocked && !gameOver) return;
+  resetWinState();
+  inputLocked = false;
   handToken += 1;
   selectedShapeId = null;
   dropHorseSelection();
@@ -7050,6 +9015,7 @@ function leaveToTitle() {
   hideUnderAttack();
   setHovered(null);
   clearDebris();
+  clearMissiles();
   disposeGameCube();
   // Electric rows live in their own scene group, not on the game cube, so
   // disposing the cube does not remove them. Clear them here or they stay
@@ -7087,6 +9053,9 @@ const colorRowEls = [document.getElementById("color-p1"), document.getElementByI
 const offerValueEl = document.getElementById("offer-value");
 const offerMinus = document.getElementById("offer-minus");
 const offerPlus = document.getElementById("offer-plus");
+const winValueEl = document.getElementById("win-value");
+const winMinus = document.getElementById("win-minus");
+const winPlus = document.getElementById("win-plus");
 const shapeListIcons = document.getElementById("shapelist-icons");
 const setupStartButton = document.getElementById("setup-start");
 
@@ -7099,10 +9068,9 @@ function setupChanged() {
 }
 
 function renderSetup() {
-  // Arrows stay visible but do nothing until step 2 unlocks other sizes.
-  sizeValueEl.textContent = "3";
-  sizeMinus.disabled = true;
-  sizePlus.disabled = true;
+  sizeValueEl.textContent = String(setup.size);
+  sizeMinus.disabled = setup.size <= PLAYABLE_SIZES[0];
+  sizePlus.disabled = setup.size >= PLAYABLE_SIZES[PLAYABLE_SIZES.length - 1];
   setupStartButton.disabled = false;
 
   styleValueEl.textContent = STYLE_NAMES[setup.style];
@@ -7127,13 +9095,19 @@ function renderSetup() {
     }
   }
 
+  // Win length: 3 ... 4*S-1, then "Full" (S is the Cube size).
+  setup.win = clampWin(setup.win, setup.size);
+  winValueEl.textContent = setup.win === WIN_FULL ? "Full" : String(setup.win);
+  winMinus.disabled = setup.win === WIN_MIN;
+  winPlus.disabled = setup.win === WIN_FULL;
+
   const max = allowedCount();
   offerValueEl.textContent = isOffersAll() ? "All" : String(setup.offers);
   offerMinus.disabled = resolvedOffers() <= OFFER_MIN;
   offerPlus.disabled = isOffersAll();
 
   shapeListIcons.replaceChildren();
-  for (const id of SHAPE_IDS) {
+  for (const id of ACTIVE_SHAPE_IDS) {
     if (setup.blocked.includes(id)) continue;
     const icon = makeOfferedPreview(id, 0, NEUTRAL_COLOR_CSS);
     icon.className = "allowed-icon";
@@ -7142,8 +9116,25 @@ function renderSetup() {
   }
 }
 
-sizeMinus.addEventListener("click", () => {});
-sizePlus.addEventListener("click", () => {});
+function stepSize(dir) {
+  const i = PLAYABLE_SIZES.indexOf(setup.size);
+  const next = PLAYABLE_SIZES[Math.min(PLAYABLE_SIZES.length - 1, Math.max(0, (i < 0 ? 1 : i) + dir))];
+  if (next === setup.size) return;
+  setup.size = next;
+  setup.win = clampWin(setup.win, next); // "Full" stays "Full"; a too-big number is clamped
+  rebuildMenuCubeForSize();
+  setupChanged();
+}
+sizeMinus.addEventListener("click", () => stepSize(-1));
+sizePlus.addEventListener("click", () => stepSize(1));
+
+/** Rebuild the spinning menu cube at the chosen size and reframe the camera for it. */
+function rebuildMenuCubeForSize() {
+  menuCubeSize = setup.size;
+  buildMenuCube();
+  restyleStickers(menuStickers);
+  applySizeCamera();
+}
 
 function stepStyle(dir) {
   const i = STYLE_IDS.indexOf(setup.style);
@@ -7152,6 +9143,36 @@ function stepStyle(dir) {
 }
 styleMinus.addEventListener("click", () => stepStyle(-1));
 stylePlus.addEventListener("click", () => stepStyle(1));
+
+winMinus.addEventListener("click", () => {
+  const options = winOptionsFor(setup.size);
+  const i = options.indexOf(clampWin(setup.win, setup.size));
+  if (i <= 0) return;
+  setup.win = options[i - 1];
+  setupChanged();
+});
+winPlus.addEventListener("click", () => {
+  const options = winOptionsFor(setup.size);
+  const i = options.indexOf(clampWin(setup.win, setup.size));
+  if (i < 0 || i >= options.length - 1) return;
+  setup.win = options[i + 1];
+  setupChanged();
+});
+
+/** Change the Cube size in Game setup; the Win length follows (clamped to the new size). */
+function setSetupSize(size) {
+  if (!PLAYABLE_SIZES.includes(size)) return;
+  setup.size = size;
+  setup.win = clampWin(setup.win, size);
+  rebuildMenuCubeForSize();
+  setupChanged();
+}
+
+document.getElementById("win-again").addEventListener("click", () => startGame());
+document.getElementById("win-setup").addEventListener("click", () => {
+  leaveToTitle();
+  showScreen("setup");
+});
 
 offerMinus.addEventListener("click", () => {
   const current = resolvedOffers();
@@ -7171,8 +9192,8 @@ const shapeListRows = document.getElementById("shapelist-rows");
 
 function renderShapeList() {
   shapeListRows.replaceChildren();
-  const allowedCount = SHAPE_IDS.length - setup.blocked.length;
-  for (const id of SHAPE_IDS) {
+  const allowedCount = ACTIVE_SHAPE_IDS.length - setup.blocked.filter((id) => ACTIVE_SHAPE_IDS.includes(id)).length;
+  for (const id of ACTIVE_SHAPE_IDS) {
     const shape = SHAPES[id];
     const blocked = setup.blocked.includes(id);
     const row = document.createElement("div");
@@ -7279,11 +9300,15 @@ function animate() {
     inputLocked || handMoving || activeTwist !== null || (gesture !== null && gesture.twisted) || lookDragging || lookGesture !== null;
   updateIdleSpin(dt, acting || gesture !== null, acting);
   updateMenuCubeSpin(dt);
+  updateWinSequence(performance.now());
   updateElectricFx(time);
+  updateWinFx(time);
   updateParticles(dt);
   updateDebris(dt);
   updateJumpOutlines(time);
   updateBombTokens(time);
+  updateProtectionAuras(time);
+  updateChargeIndicators(time);
   placeSpaceHalo();
   renderer.render(scene, camera);
 }
@@ -7335,6 +9360,14 @@ if (new URLSearchParams(location.search).has("test")) {
     cubeGroup,
     menuCubeGroup,
     menuStickers,
+    findWinner,
+    missileGroup,
+    get cubeSize() { return cubeSize; },
+    get straightBelts() { return straightBelts; },
+    get diagonalBelts() { return diagonalBelts; },
+    get lookDistance() { return lookDistance; },
+    cardNeighborsOf(s) { return cardNeighbors.get(s); },
+    diagNeighborsOf(s) { return diagNeighbors.get(s); },
     menuCubies,
     buildMenuCube,
     decorateMenuCube,
@@ -7376,6 +9409,84 @@ if (new URLSearchParams(location.search).has("test")) {
     get inputLocked() {
       return inputLocked;
     },
+    get gameOver() {
+      return gameOver;
+    },
+    get winInfo() {
+      return winInfo;
+    },
+    get winTarget() {
+      return winTarget;
+    },
+    get winSeqPhase() {
+      return winSeq ? winSeq.phase : null;
+    },
+    get winSurge() {
+      return winSurge;
+    },
+    set winTimeScale(v) {
+      winTimeScale = v;
+    },
+    get winSeqClock() {
+      if (!winSeq) return null;
+      return { t: winSeq.clock / 1000, e: winSeq.explodeAt !== null ? (winSeq.clock - winSeq.explodeAt) / 1000 : null, reportShown: winSeq.reportShown, full: winSeq.full };
+    },
+    get winCameraLocked() {
+      return winCameraLocked;
+    },
+    get matchStats() {
+      return matchStats;
+    },
+    winFxInfo() {
+      if (!winSeq) return null;
+      const fx = winSeq.fx;
+      return {
+        arcs: fx.arcs.filter((a) => a.core.visible).length,
+        shardsVisible: fx.shards.filter((sh) => sh.mesh.visible).length,
+        shardMaxScale: Math.max(0, ...fx.shards.map((sh) => sh.mesh.scale.x)),
+        shardsTotal: fx.shards.length,
+        arcsTotal: fx.arcs.length,
+        full: !!fx.full,
+        ringVisible: !!(fx.ring && fx.ring.visible),
+        theta: winSeq.spin ? winSeq.spin.theta : null,
+      };
+    },
+    finishPlace,
+    get winMarkCount() {
+      return winMarks.length;
+    },
+    findWinner,
+    winOptionsFor,
+    clampWin,
+    setSetupSize,
+    renderSetup,
+    setWinTarget(value) {
+      winTarget = value;
+    },
+    // Test only: how many closed bishop (diagonal) loops of each length exist right now.
+    diagonalLoopCounts() {
+      const counts = {};
+      for (let len = 3; len <= 4 * cubeSize + 4; len++) {
+        const n = collectLoops(diagNeighbors, isStraightDiagonal, len).length;
+        if (n) counts[len] = n;
+      }
+      return counts;
+    },
+    // Rebuild the cube at another size (test only) and report the belt counts.
+    buildSize(size) {
+      cubeSize = size;
+      buildCube();
+      restyleStickers(stickers);
+      rebuildBelts();
+      refreshElectric();
+      return {
+        stickers: stickers.length,
+        straight: straightBelts.length,
+        diagonal: diagonalBelts.length,
+        straightLengths: [...new Set(straightBelts.map((b) => b.length))],
+        diagonalLengths: [...new Set(diagonalBelts.map((b) => b.length))],
+      };
+    },
     get activeTwist() {
       return activeTwist;
     },
@@ -7413,7 +9524,7 @@ if (new URLSearchParams(location.search).has("test")) {
       const index = "xyz".indexOf(axisName);
       const axis = new THREE.Vector3();
       axis.setComponent(index, 1);
-      const cubies = cubieMeshes.filter((c) => Math.round(c.position.getComponent(index) / SPACING) === layer);
+      const cubies = cubieMeshes.filter((c) => snapGridCoord(c.position.getComponent(index) / SPACING) === layer);
       startTwist({ axis, cubies, screenDir: new THREE.Vector2(1, 0), radPerPx: 1 });
       setTwistAngle(direction * angle);
       releaseTwist();
@@ -7422,6 +9533,22 @@ if (new URLSearchParams(location.search).has("test")) {
     rebuildBelts,
     refreshElectric,
     underAttackCount,
+    twistPreview,
+    squareNeighborhood,
+    getFlagProtectedSquares,
+    isProtectedByFriendlyFlag,
+    diamondBeltLine,
+    diamondTargets,
+    deflectLog,
+    get protectAuraCount() {
+      return protectAuraCount;
+    },
+    get cardNeighbors() {
+      return cardNeighbors;
+    },
+    get diagNeighbors() {
+      return diagNeighbors;
+    },
     attackTargetsFor,
     get cardNeighbors() {
       return cardNeighbors;
@@ -7451,7 +9578,7 @@ if (new URLSearchParams(location.search).has("test")) {
       return attackLog;
     },
     lookState() {
-      return { az: lookAzimuth, el: lookElevation, dist: lookDistance };
+      return { az: lookAzimuth, el: lookElevation, dist: lookDistance, target: lookTarget.toArray() };
     },
     ATTACK: { ATTACK_MS, ATTACK_PAUSE_MS, ATTACK_SPIN_TURNS },
     get attackTiming() {
@@ -7533,6 +9660,16 @@ if (new URLSearchParams(location.search).has("test")) {
     cellColorFor,
     isAttackerShape,
     isNeutralShape,
+    ACTIVE_SHAPE_IDS,
+    nearestEnemyFor,
+    launchMissileAttack,
+    missileCurve,
+    missilePoint,
+    missileGroup,
+    clearMissiles,
+    set missileTimeScale(v) {
+      missileTimeScale = v;
+    },
     isOccupied,
     isHittableBy,
     hasPendingAttacks,

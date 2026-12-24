@@ -102,6 +102,15 @@
         </div>
 
         <div class="setup-row">
+          <span class="setup-label">Win length</span>
+          <div class="stepper">
+            <button id="win-minus" class="step-button" type="button" aria-label="Shorter win row">&minus;</button>
+            <span id="win-value" class="step-value win-value">3</span>
+            <button id="win-plus" class="step-button" type="button" aria-label="Longer win row">+</button>
+          </div>
+        </div>
+
+        <div class="setup-row">
           <span class="setup-label">Shape list</span>
           <button id="shapelist-button" class="panel-button inline shapelist-open" type="button" aria-label="Shape list">
             <span id="shapelist-icons" class="allowed-icons"></span>
@@ -149,5 +158,18 @@
     </div>
 
     <div id="under-attack" hidden></div>
+    <div id="win-flash" class="win-flash"></div>
+    <div id="win-report" class="win-report" hidden>
+      <div class="report-card" role="dialog" aria-labelledby="win-title">
+        <div class="report-kicker">Game Report</div>
+        <div id="report-badge" class="report-badge" hidden></div>
+        <div id="win-title" class="win-title">Player 1 wins!</div>
+        <dl id="report-stats" class="report-stats"></dl>
+        <div class="win-actions">
+          <button id="win-again" class="big-button small" type="button">Play again</button>
+          <button id="win-setup" class="big-button alt small" type="button">Game setup</button>
+        </div>
+      </div>
+    </div>
   </body>
 </html>
