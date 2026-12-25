@@ -205,7 +205,7 @@ const SHAPES = {
   horse: {
     id: "horse",
     name: "Horse",
-    tags: ["Rare"],
+    tags: ["Rare", "Attacker"],
     ability: "Can use your turn to jump in an L shape, or onto a 1-HP opponent shape to destroy it",
     hp: 1,
   },
